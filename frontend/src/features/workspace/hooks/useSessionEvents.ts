@@ -1,10 +1,11 @@
 "use client";
 
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "@/features/workspace/api";
 import {
   applyToolResult,
   markPatchResolved,
+  parseToolResult,
   patchFromProposal,
   updateTextMessage,
 } from "@/features/workspace/lib/workspace-state";
@@ -40,6 +41,9 @@ export function useSessionEvents({
   const [streamingAssistantId, setStreamingAssistantId] = useState<
     string | null
   >(null);
+  // FileEdit calls whose tool_result has not arrived yet; an error result
+  // for one of them is surfaced as a toast, not only inside the card.
+  const openEdits = useRef(new Set<string>());
 
   const onEnvelope = useCallback(
     (env: StreamEnvelope) => {
@@ -47,6 +51,7 @@ export function useSessionEvents({
         case "tool_use_proposed": {
           const patch = patchFromProposal(env, fileContents);
           const auto = patch.auto === true;
+          if (patch.tool === "FileEdit") openEdits.current.add(patch.toolUseId);
           if (!auto) onProposal(patch);
           setSession((prev) => ({
             ...prev,
@@ -63,17 +68,13 @@ export function useSessionEvents({
           break;
         }
         case "tool_result": {
-          const toolUseId = String(env.payload.tool_use_id ?? "");
-          const durationValue = env.payload.duration_ms;
-          const durationMs =
-            typeof durationValue === "number" ? durationValue : undefined;
-
-          const result = {
-            summary: String(env.payload.output_summary ?? ""),
-            isError: env.payload.is_error === true,
-            durationMs,
-          };
-
+          const { toolUseId, result } = parseToolResult(env.payload);
+          if (result.isError && openEdits.current.has(toolUseId)) {
+            // An approved edit the backend could not write (e.g. the file
+            // changed since the proposal): the editor keeps its copy.
+            toast.error(t("patch_apply_failed"));
+          }
+          openEdits.current.delete(toolUseId);
           setSession((prev) => applyToolResult(prev, toolUseId, result));
           break;
         }

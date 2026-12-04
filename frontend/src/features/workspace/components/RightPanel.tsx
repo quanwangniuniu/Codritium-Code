@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { Lightbulb, MessageSquare } from "lucide-react";
 import { ChatPanel } from "./ChatPanel";
 import { TipsView } from "@/features/workspace/components/TipsView";
-import type { ChatMessage, ResolveCallback } from "../types";
+import type { ChatMessage, PatchDrafts, ResolveCallback } from "../types";
 import { t } from "@/shared/i18n";
 
 // Tab label colour used by the Tutor surface; matches TipsView amber so
@@ -34,7 +34,7 @@ export function RightPanel({
   busy,
   onApply,
   onPatchResolved,
-  getPendingContent,
+  patchDrafts,
 }: {
   sessionId: string | null;
   submitted: boolean;
@@ -45,7 +45,7 @@ export function RightPanel({
   busy: boolean;
   onApply?: (codeBlock: string) => void;
   onPatchResolved?: ResolveCallback;
-  getPendingContent?: (toolUseId: string) => string | undefined;
+  patchDrafts?: PatchDrafts;
 }) {
   const [active, setActive] = useState<Tab>("agent");
   // Tutor tab starts highlighted when the session opens. The 5-minute idle
@@ -123,7 +123,7 @@ export function RightPanel({
             busy={busy}
             onApply={onApply}
             onPatchResolved={onPatchResolved}
-            getPendingContent={getPendingContent}
+            patchDrafts={patchDrafts}
             availableFiles={fileNames}
           />
         </div>

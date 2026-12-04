@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useRequireAuth } from "@/features/auth/hooks/useRequireAuth";
 import {
@@ -22,7 +22,7 @@ import { useRestoredSessionToast } from "@/features/workspace/hooks/useRestoredS
 import { useSessionEvents } from "@/features/workspace/hooks/useSessionEvents";
 import { useSubmitSolution } from "@/features/workspace/hooks/useSubmitSolution";
 import { useWorkspaceBootstrap } from "@/features/workspace/hooks/useWorkspaceBootstrap";
-import type { PendingPatch } from "@/features/workspace/types";
+import type { PatchDrafts, PendingPatch } from "@/features/workspace/types";
 import { languageForFile } from "@/shared/editor/language";
 import { formatDuration } from "@/shared/format";
 import { Splitter } from "@/shared/ui/Splitter";
@@ -104,6 +104,20 @@ export function WorkspacePage() {
       }
     : null;
 
+  // Built from the pending state (not the draft ref) so chat cards
+  // re-render, and their +/- counts follow, whenever a draft changes.
+  const { pending: pendingPatches, resetPendingContent } = patches;
+  const editorFiles = session?.fileContents;
+  const patchDrafts = useMemo<PatchDrafts>(
+    () => ({
+      get: (toolUseId) =>
+        pendingPatches.find((p) => p.toolUseId === toolUseId)?.newContent,
+      reset: resetPendingContent,
+      editorContent: (path) => editorFiles?.[path],
+    }),
+    [pendingPatches, resetPendingContent, editorFiles],
+  );
+
   const { submit, submitting } = useSubmitSolution({
     problem,
     slug,
@@ -167,7 +181,7 @@ export function WorkspacePage() {
             busy={chat.busy}
             onApply={panes.applyToActiveTab}
             onPatchResolved={patches.resolvePatch}
-            getPendingContent={patches.getPendingContent}
+            patchDrafts={patchDrafts}
           />
         </div>
       </div>

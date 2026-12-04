@@ -8,7 +8,12 @@ import { useLocale } from "@/shared/i18n/client";
 import { useComposer } from "../hooks/useComposer";
 import { ChatComposer } from "./ChatComposer";
 import { PatchPreview } from "./PatchPreview";
-import type { ChatMessage, PatchMessage, ResolveCallback } from "../types";
+import type {
+  ChatMessage,
+  PatchDrafts,
+  PatchMessage,
+  ResolveCallback,
+} from "../types";
 
 function isPatch(m: ChatMessage): m is PatchMessage {
   return (m as PatchMessage).kind === "patch";
@@ -20,7 +25,7 @@ export function ChatPanel({
   busy,
   onApply,
   onPatchResolved,
-  getPendingContent,
+  patchDrafts,
   availableFiles,
 }: {
   messages: ChatMessage[];
@@ -28,7 +33,7 @@ export function ChatPanel({
   busy: boolean;
   onApply?: (codeBlock: string) => void;
   onPatchResolved?: ResolveCallback;
-  getPendingContent?: (toolUseId: string) => string | undefined;
+  patchDrafts?: PatchDrafts;
   availableFiles?: string[];
 }) {
   useLocale();
@@ -103,7 +108,7 @@ export function ChatPanel({
                 key={m.id}
                 message={m}
                 onResolved={onPatchResolved}
-                getPendingContent={getPendingContent}
+                drafts={patchDrafts}
               />
             );
           }
@@ -224,11 +229,11 @@ export function ChatPanel({
 function PatchTimelineEntry({
   message,
   onResolved,
-  getPendingContent,
+  drafts,
 }: {
   message: PatchMessage;
   onResolved?: ResolveCallback;
-  getPendingContent?: (toolUseId: string) => string | undefined;
+  drafts?: PatchDrafts;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -338,9 +343,9 @@ function PatchTimelineEntry({
   return (
     <PatchPreview
       pending={message.pending}
-      getPendingContent={getPendingContent}
-      onResolved={(toolUseId, kind, result) => {
-        onResolved?.(toolUseId, kind, result);
+      drafts={drafts}
+      onResolved={(toolUseId, kind) => {
+        onResolved?.(toolUseId, kind);
       }}
     />
   );
