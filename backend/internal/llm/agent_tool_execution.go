@@ -49,7 +49,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 	inputHash := hashFor(tu.Input)
 	isAuto := !action.RequiresApproval
 
-	if _, err := a.Events.Append(ctx, sessionID, events.ToolUseProposed{
+	proposed := events.ToolUseProposed{
 		ToolUseID:    tu.ID,
 		Tool:         tu.Name,
 		Input:        tu.Input,
@@ -57,7 +57,30 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 		InputHash:    inputHash,
 		TurnIndex:    turnIndex,
 		Auto:         isAuto,
-	}); err != nil {
+	}
+	// guard pins the edit to the file version shown in the proposal.
+	var guard *FileEditGuard
+	if tu.Name == "FileEdit" && a.Workspace != nil {
+		path, _ := tu.Input["path"].(string)
+		current, exists := a.Workspace.Get(path)
+		after, previewErr := ComputeFileEdit(current, exists, tu.Input)
+		if previewErr != nil {
+			// Validation normally catches this first; never show the
+			// candidate a preview the backend could not apply.
+			a.recordInvalidToolUse(ctx, sessionID, tu.ID, tu.Name, previewErr.Error())
+			return nil
+		}
+		guard = &FileEditGuard{Exists: exists}
+		if exists {
+			guard.Hash = ContentHash(current)
+		}
+		proposed.Path = path
+		proposed.BeforeHash = guard.Hash
+		proposed.AfterContent = &after
+		proposed.AfterHash = ContentHash(after)
+	}
+
+	if _, err := a.Events.Append(ctx, sessionID, proposed); err != nil {
 		return err
 	}
 
@@ -124,7 +147,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 			[]byte(decision.ModifiedInput),
 			&modifiedInput,
 		); err != nil {
-			a.recordInvalidToolUse(
+			a.recordRejectedModification(
 				ctx,
 				sessionID,
 				tu.ID,
@@ -134,12 +157,33 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 			return nil
 		}
 
-		validatedModifiedInput, err := action.ValidateInput(
-			actionworkflow.Input(modifiedInput),
-			validationContext,
-		)
+		if tu.Name == "FileEdit" && modifiedInput["path"] != tu.Input["path"] {
+			// A modification may change the contents, never the target:
+			// otherwise one approval could rewrite an unrelated file.
+			a.recordRejectedModification(
+				ctx,
+				sessionID,
+				tu.ID,
+				tu.Name,
+				"modified input must keep the proposed path",
+			)
+			return nil
+		}
+
+		var validatedModifiedInput actionworkflow.Input
+		var err error
+		if tu.Name == "FileEdit" {
+			// The candidate wrote these contents themselves, so the checks
+			// that keep the model from wiping code do not apply to them.
+			validatedModifiedInput, err = candidateFileEditInput(modifiedInput)
+		} else {
+			validatedModifiedInput, err = action.ValidateInput(
+				actionworkflow.Input(modifiedInput),
+				validationContext,
+			)
+		}
 		if err != nil {
-			a.recordInvalidToolUse(
+			a.recordRejectedModification(
 				ctx,
 				sessionID,
 				tu.ID,
@@ -202,6 +246,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 				Deny:            a.Deny,
 				VisibleTestFile: a.VisibleTest,
 				TmpFS:           a.TmpFS,
+				FileEdit:        guard,
 			},
 		)
 		if execErr != nil {
@@ -226,13 +271,21 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 
 	dur := time.Since(t0).Milliseconds()
 
-	_, _ = a.Events.Append(ctx, sessionID, events.ToolResult{
+	result := events.ToolResult{
 		ToolUseID:     tu.ID,
 		IsError:       isErr,
 		OutputSummary: excerpt(output),
 		OutputHash:    hashFor(output),
 		DurationMs:    dur,
-	})
+	}
+	if guard != nil && !isErr {
+		// What FileEdit stored, not a second read that could see a later write.
+		written := guard.Written
+		result.Path, _ = effectiveInput["path"].(string)
+		result.AfterContent = &written
+		result.AfterHash = ContentHash(written)
+	}
+	_, _ = a.Events.Append(ctx, sessionID, result)
 
 	a.recordMessage(ctx, sessionID, Message{
 		Role: "tool",
@@ -246,6 +299,44 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 		}},
 	})
 	return nil
+}
+
+// candidateFileEditInput checks a candidate's Modify of a FileEdit: the
+// complete new file as {path, content}. Empty content is allowed (the
+// candidate may empty the file); the path was already checked against the
+// proposal.
+func candidateFileEditInput(modified map[string]any) (actionworkflow.Input, error) {
+	path, _ := modified["path"].(string)
+	content, ok := modified["content"].(string)
+	if path == "" || !ok {
+		return nil, fmt.Errorf("modified FileEdit must be {path, content}")
+	}
+	return actionworkflow.Input{"path": path, "content": content}, nil
+}
+
+// recordRejectedModification handles a modified input that cannot be used.
+// The proposal and decision events are already recorded at this point, so
+// besides telling the model, it records an error tool_result: otherwise the
+// editor would wait forever for the result of an approved edit.
+func (a *Agent) recordRejectedModification(
+	ctx context.Context,
+	sessionID uuid.UUID,
+	toolUseID string,
+	toolName string,
+	detail string,
+) {
+	a.recordInvalidToolUse(ctx, sessionID, toolUseID, toolName, detail)
+
+	output, _ := json.Marshal(map[string]string{
+		"error":  "invalid " + toolName,
+		"detail": detail,
+	})
+	_, _ = a.Events.Append(ctx, sessionID, events.ToolResult{
+		ToolUseID:     toolUseID,
+		IsError:       true,
+		OutputSummary: excerpt(string(output)),
+		OutputHash:    hashFor(string(output)),
+	})
 }
 
 func (a *Agent) recordInvalidToolUse(
