@@ -19,7 +19,7 @@ func TestWorkspace_ConcurrentAccess(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			for j := 0; j < 500; j++ {
-				ws.Merge(map[string]string{fmt.Sprintf("f%d.py", i): "y", "a.py": "z"})
+				ws.MergeChecked(map[string]string{fmt.Sprintf("f%d.py", i): "y", "a.py": "z"}, nil)
 			}
 		}(i)
 		go func() {

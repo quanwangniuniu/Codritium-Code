@@ -89,18 +89,6 @@ func ContentHash(content string) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// Merge writes several files at once.
-func (w *Workspace) Merge(files map[string]string) {
-	w.mu.Lock()
-	defer w.mu.Unlock()
-	if w.Files == nil {
-		w.Files = make(map[string]string, len(files))
-	}
-	for path, content := range files {
-		w.Files[path] = content
-	}
-}
-
 // Snapshot returns a copy that is safe to read without the lock.
 func (w *Workspace) Snapshot() map[string]string {
 	w.mu.RLock()
