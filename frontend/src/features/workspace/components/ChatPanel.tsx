@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
 import { t } from "@/shared/i18n";
@@ -27,6 +27,8 @@ export function ChatPanel({
   onPatchResolved,
   patchDrafts,
   availableFiles,
+  banner,
+  sendDisabled,
 }: {
   messages: ChatMessage[];
   onSend: (text: string) => void;
@@ -35,10 +37,19 @@ export function ChatPanel({
   onPatchResolved?: ResolveCallback;
   patchDrafts?: PatchDrafts;
   availableFiles?: string[];
+  // Shown above the composer (e.g. the sync conflict card).
+  banner?: ReactNode;
+  // Keeps typed text but does not send it (e.g. while files are out of sync).
+  sendDisabled?: boolean;
 }) {
   useLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const composer = useComposer({ busy, onSend, files: availableFiles });
+  const composer = useComposer({
+    busy,
+    onSend,
+    files: availableFiles,
+    disabled: sendDisabled,
+  });
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -215,6 +226,8 @@ export function ChatPanel({
           );
         })}
       </div>
+
+      {banner}
 
       <ChatComposer
         composer={composer}

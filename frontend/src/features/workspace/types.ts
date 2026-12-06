@@ -50,6 +50,8 @@ export interface EditorDiffPreview {
   path: string;
   original: string;
   modified: string;
+  // A sync-conflict comparison: nothing to edit, only to look at.
+  readOnly?: boolean;
 }
 
 // Called once the backend accepted a decision. The editor itself changes

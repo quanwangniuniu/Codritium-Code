@@ -16,6 +16,14 @@ import type {
 } from "@/features/workspace/types";
 import { t } from "@/shared/i18n";
 import { toast } from "@/shared/lib/toast";
+import { hasErrorCode, isApiError } from "@/shared/api/errors";
+import {
+  applyChatSync,
+  conflictsFromBody,
+  filesToAdd,
+  recordServerHash,
+  type SyncConflict,
+} from "@/features/workspace/lib/workspace-sync";
 import type { SetSessionFn } from "./useProblemSession";
 import { useSessionStream } from "./useSessionStream";
 
@@ -25,6 +33,10 @@ interface SessionEventsOptions {
   setSession: SetSessionFn;
   onProposal: (patch: PendingPatch) => void;
   onDecided: (toolUseId: string) => void;
+  // base_hashes to send for this backend session.
+  getBaseHashes: (sessionId: string) => Record<string, string>;
+  // The backend refused the sync (409); retryText is the unsent message.
+  onConflict: (conflicts: SyncConflict[], retryText: string) => void;
 }
 
 // Agent chat over the session SSE stream: sends a turn, streams assistant
@@ -36,6 +48,8 @@ export function useSessionEvents({
   setSession,
   onProposal,
   onDecided,
+  getBaseHashes,
+  onConflict,
 }: SessionEventsOptions) {
   const [busy, setBusy] = useState(false);
   const [streamingAssistantId, setStreamingAssistantId] = useState<
@@ -44,6 +58,8 @@ export function useSessionEvents({
   // FileEdit calls whose tool_result has not arrived yet; an error result
   // for one of them is surfaced as a toast, not only inside the card.
   const openEdits = useRef(new Set<string>());
+  // Paths a tool_result updated since the last chat request went out.
+  const newerPaths = useRef(new Set<string>());
 
   const onEnvelope = useCallback(
     (env: StreamEnvelope) => {
@@ -75,7 +91,17 @@ export function useSessionEvents({
             toast.error(t("patch_apply_failed"));
           }
           openEdits.current.delete(toolUseId);
-          setSession((prev) => applyToolResult(prev, toolUseId, result));
+          const { path, afterHash } = result;
+          if (!result.isError && path && afterHash) {
+            // Newer than the hashes the pending chat response will carry.
+            newerPaths.current.add(path);
+          }
+          setSession((prev) => {
+            const next = applyToolResult(prev, toolUseId, result);
+            return !result.isError && path && afterHash
+              ? recordServerHash(next, env.session_id, path, afterHash)
+              : next;
+          });
           break;
         }
         case "candidate_approved":
@@ -165,17 +191,41 @@ export function useSessionEvents({
     }));
     setStreamingAssistantId(assistantId);
     setBusy(true);
+    newerPaths.current.clear();
     try {
-      await workspaceApi.chat(sessionId, text, fileContents);
+      const res = await workspaceApi.chat(
+        sessionId,
+        text,
+        fileContents,
+        getBaseHashes(sessionId),
+      );
+      const missing = res.missing_files ?? [];
+      const newer = new Set(newerPaths.current);
+      setSession((prev) =>
+        applyChatSync(prev, sessionId, res.hashes, missing, newer),
+      );
+      const added = filesToAdd(fileContents, missing, newer).length;
+      if (added > 0) {
+        toast.info(t("sync_files_added", { params: { n: added } }));
+      }
     } catch (e) {
-      console.error("chat send failed:", e);
+      const conflict = hasErrorCode(e, "workspace_conflict", 409);
+      if (!conflict) console.error("chat send failed:", e);
       setSession((prev) => ({
         ...prev,
-        messages: prev.messages.filter((m) => m.id !== assistantId),
+        // On a conflict no turn started: drop the message too; it is sent
+        // again once the conflict is resolved.
+        messages: prev.messages.filter(
+          (m) => m.id !== assistantId && !(conflict && m.id === userMsg.id),
+        ),
       }));
       setStreamingAssistantId(null);
       setBusy(false);
-      toast.error(t("chat_send_failed"));
+      if (conflict && isApiError(e)) {
+        onConflict(conflictsFromBody(e.body), text);
+      } else {
+        toast.error(t("chat_send_failed"));
+      }
     }
   };
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { Lightbulb, MessageSquare } from "lucide-react";
 import { ChatPanel } from "./ChatPanel";
 import { TipsView } from "@/features/workspace/components/TipsView";
@@ -35,6 +35,8 @@ export function RightPanel({
   onApply,
   onPatchResolved,
   patchDrafts,
+  chatBanner,
+  chatSendDisabled,
 }: {
   sessionId: string | null;
   submitted: boolean;
@@ -46,6 +48,8 @@ export function RightPanel({
   onApply?: (codeBlock: string) => void;
   onPatchResolved?: ResolveCallback;
   patchDrafts?: PatchDrafts;
+  chatBanner?: ReactNode;
+  chatSendDisabled?: boolean;
 }) {
   const [active, setActive] = useState<Tab>("agent");
   // Tutor tab starts highlighted when the session opens. The 5-minute idle
@@ -124,6 +128,8 @@ export function RightPanel({
             onApply={onApply}
             onPatchResolved={onPatchResolved}
             patchDrafts={patchDrafts}
+            banner={chatBanner}
+            sendDisabled={chatSendDisabled}
             availableFiles={fileNames}
           />
         </div>

@@ -3,6 +3,17 @@
 // dictionaries in shared/i18n/dictionaries.ts.
 export const workspaceEn = {
   agent_tab_label: "Agent",
+  sync_compare: "Compare",
+  sync_compare_hint: "Comparing: red is the server's version, green is yours.",
+  sync_conflict_body: "These files changed on the server (an approved AI edit your editor did not receive) and differ from your editor. Choose a version for each file.",
+  sync_conflict_resend: "Your message will be sent once every file is resolved.",
+  sync_conflict_submit: "Submit again once every file is resolved.",
+  sync_conflict_title: "Files out of sync",
+  sync_files_added: "{n} file(s) from the server were added to your editor.",
+  sync_files_added_submit: "{n} file(s) from the server were added to your editor. Review them, then submit again.",
+  sync_keep_mine: "Keep mine",
+  sync_resolve_first: "Resolve the out-of-sync files first.",
+  sync_use_server: "Use server version",
   ai_role: "AI",
   ai_thinking: "AI is thinking…",
   appbar_help: "Help",
