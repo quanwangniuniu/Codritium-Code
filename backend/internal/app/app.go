@@ -238,6 +238,19 @@ func (d agentDropper) Drop(id uuid.UUID) {
 	}
 }
 
+func (d agentDropper) SealForSubmit(id uuid.UUID, files, baseHashes map[string]string) llm.SyncResult {
+	if d.r == nil {
+		return llm.SyncResult{Sealed: true}
+	}
+	return d.r.SealForSubmit(id, files, baseHashes)
+}
+
+func (d agentDropper) Unseal(id uuid.UUID) {
+	if d.r != nil {
+		d.r.Unseal(id)
+	}
+}
+
 // health is the liveness endpoint.
 type health struct{}
 

@@ -109,6 +109,11 @@ func (h Handler) postAgentChat(w http.ResponseWriter, r *http.Request) {
 	var sync llm.SyncResult
 	if agent.Workspace != nil && (len(req.Files) > 0 || req.BaseHashes != nil) {
 		sync = agent.Workspace.MergeChecked(req.Files, req.BaseHashes)
+		if sync.Sealed {
+			httpx.Error(w, http.StatusConflict, "session_submitted",
+				"This session is being submitted; start a new session to keep chatting.")
+			return
+		}
 		if len(sync.Conflicts) > 0 {
 			httpx.ErrorWith(w, http.StatusConflict, "workspace_conflict",
 				"Some files changed on the server since your editor last synced.",

@@ -13,6 +13,7 @@ import (
 	"codritium/backend/internal/auth"
 	"codritium/backend/internal/grader"
 	"codritium/backend/internal/grading"
+	"codritium/backend/internal/llm"
 	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/problems"
 	"codritium/backend/internal/sessions"
@@ -30,9 +31,16 @@ type Enqueuer interface {
 	Enqueue(job grading.Job) error
 }
 
-// AgentDropper releases a session's in-memory chat agent.
+// AgentDropper releases a session's in-memory chat agent and guards its
+// workspace while the session is submitted (COD-117).
 type AgentDropper interface {
 	Drop(sessionID uuid.UUID)
+	// SealForSubmit checks the submitted files against the agent's
+	// workspace and, when nothing the backend changed would be dropped,
+	// seals it so no approval lands before grading.
+	SealForSubmit(sessionID uuid.UUID, files, baseHashes map[string]string) llm.SyncResult
+	// Unseal reopens the workspace when the submission failed after sealing.
+	Unseal(sessionID uuid.UUID)
 }
 
 // Handler serves the submissions API.
@@ -58,6 +66,10 @@ type submitRequest struct {
 	CodeFiles    map[string]string `json:"code_files"`
 	SubmissionID string            `json:"submission_id"`
 	SessionID    string            `json:"session_id"`
+	// BaseHashes is the editor's view of the agent workspace (see agent
+	// chat): the submit fails with 409 rather than drop a backend change
+	// the editor has not seen.
+	BaseHashes map[string]string `json:"base_hashes,omitempty"`
 }
 
 // submit validates, runs the problem's sample test (if any) so a broken
@@ -98,13 +110,17 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	var sessionID *uuid.UUID
 	if req.SessionID != "" {
 		if id, err := uuid.Parse(req.SessionID); err == nil {
-			owned, err := h.Sessions.SessionOwnedBy(ctx, id, u)
+			session, err := h.Sessions.GetOwned(ctx, id, u)
+			if errors.Is(err, sessions.ErrNotFound) {
+				httpx.NotFound(w, "Session not found.")
+				return
+			}
 			if err != nil {
 				httpx.Internal(w, r, err)
 				return
 			}
-			if !owned {
-				httpx.NotFound(w, "Session not found.")
+			if session.SubmittedAt != nil {
+				httpx.Error(w, http.StatusConflict, "session_already_submitted", "This session has already been submitted.")
 				return
 			}
 			sessionID = &id
@@ -131,33 +147,66 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Check and seal in one step: an AI edit approved in another tab
+	// between an earlier check and this submit cannot be dropped, and none
+	// can be approved from here until grading has its files.
+	sealed := false
+	if sessionID != nil && h.Agents != nil {
+		res := h.Agents.SealForSubmit(*sessionID, req.CodeFiles, req.BaseHashes)
+		if res.AlreadySealed {
+			// Another submit of this session holds the seal; only that one
+			// may release it.
+			httpx.Error(w, http.StatusConflict, "submission_in_progress",
+				"This session is already being submitted.")
+			return
+		}
+		if !res.Sealed {
+			conflicts, missing := res.Conflicts, res.Missing
+			if conflicts == nil {
+				conflicts = []llm.SyncConflict{}
+			}
+			if missing == nil {
+				missing = []llm.SyncFile{}
+			}
+			httpx.ErrorWith(w, http.StatusConflict, "workspace_conflict",
+				"Some files changed on the server since your editor last synced.",
+				map[string]any{"conflicts": conflicts, "missing_files": missing})
+			return
+		}
+		sealed = true
+	}
+	unseal := func() {
+		if sealed {
+			h.Agents.Unseal(*sessionID)
+		}
+	}
+
 	draft := Draft{UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID}
 	// Reuse the pending submission created during chat when given;
 	// otherwise insert a new one.
-	submissionID, parseErr := uuid.Parse(req.SubmissionID)
-	if req.SubmissionID != "" && parseErr == nil {
-		err = h.Store.Resubmit(ctx, submissionID, draft)
-	} else {
-		submissionID, err = h.Store.Create(ctx, draft)
+	var existingID *uuid.UUID
+	if id, err := uuid.Parse(req.SubmissionID); err == nil {
+		existingID = &id
+	}
+	submissionID, err := h.Store.Save(ctx, draft, existingID)
+	if errors.Is(err, sessions.ErrAlreadySubmitted) {
+		httpx.Error(w, http.StatusConflict, "session_already_submitted", "This session has already been submitted.")
+		return
 	}
 	if errors.Is(err, ErrNotFound) {
+		unseal()
 		httpx.NotFound(w, "Submission not found.")
 		return
 	}
 	if err != nil {
+		unseal()
 		httpx.Internal(w, r, err)
 		return
 	}
 
-	// Close the session: it must not be offered for resume, and its agent
-	// is no longer needed (the transcript is already in session_messages).
-	if sessionID != nil {
-		if err := h.Sessions.MarkSubmitted(ctx, *sessionID); err != nil {
-			log.Printf("[submit %s] mark session %s submitted: %v", submissionID, *sessionID, err)
-		}
-		if h.Agents != nil {
-			h.Agents.Drop(*sessionID)
-		}
+	// The session closed with the saved submission. Its transcript is stored.
+	if sessionID != nil && h.Agents != nil {
+		h.Agents.Drop(*sessionID)
 	}
 
 	if err := h.Grading.Enqueue(grading.Job{

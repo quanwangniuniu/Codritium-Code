@@ -87,7 +87,7 @@ func newChatFlow(t *testing.T, starter string, scripts [][]llm.NormalizedChunk) 
 			Events:    events.NewStore(pool),
 			Waiter:    waiter,
 			Tools:     llm.NewDefaultRegistry(),
-			Workspace: &llm.Workspace{Files: map[string]string{"cart.py": starter}},
+			Workspace: llm.NewWorkspace(map[string]string{"cart.py": starter}),
 		}
 		return f.agent, nil
 	})

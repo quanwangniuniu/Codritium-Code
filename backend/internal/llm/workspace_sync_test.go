@@ -1,6 +1,9 @@
 package llm
 
-import "testing"
+import (
+	"errors"
+	"testing"
+)
 
 func TestMergeChecked(t *testing.T) {
 	const starter, aiEdit, manual = "x = 1\n", "x = 2\n", "x = 1  # mine\n"
@@ -152,4 +155,162 @@ func TestMergeChecked_OlderClientGetsNoMissingFiles(t *testing.T) {
 	if len(res.Hashes) != 2 {
 		t.Fatalf("hashes=%v", res.Hashes)
 	}
+}
+
+func TestMergeChecked_FallsBackToInitialVersion(t *testing.T) {
+	const starter, aiEdit, stripped = "x = 1\n", "x = 2\n", "x = ...\n"
+	created := "def test_x():\n    pass\n"
+
+	cases := []struct {
+		name          string
+		server        map[string]string
+		files         map[string]string
+		wantFiles     map[string]string
+		wantConflicts int
+		wantMissing   []string
+	}{
+		{
+			name:      "untouched file: the editor's variant wins",
+			server:    map[string]string{"a.py": starter},
+			files:     map[string]string{"a.py": stripped},
+			wantFiles: map[string]string{"a.py": stripped},
+		},
+		{
+			name:          "approved AI edit cannot be overwritten without a base",
+			server:        map[string]string{"a.py": aiEdit},
+			files:         map[string]string{"a.py": starter},
+			wantFiles:     map[string]string{"a.py": aiEdit},
+			wantConflicts: 1,
+		},
+		{
+			name:          "AI-created file held differently is a conflict",
+			server:        map[string]string{"a.py": starter, "test_a.py": created},
+			files:         map[string]string{"a.py": starter, "test_a.py": "mine\n"},
+			wantFiles:     map[string]string{"a.py": starter, "test_a.py": created},
+			wantConflicts: 1,
+		},
+		{
+			name:        "only a file the backend created or changed is missing",
+			server:      map[string]string{"a.py": starter, "b.py": "b\n", "test_a.py": created},
+			files:       map[string]string{"a.py": starter},
+			wantFiles:   map[string]string{"a.py": starter, "b.py": "b\n", "test_a.py": created},
+			wantMissing: []string{"test_a.py"},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			ws := NewWorkspace(map[string]string{"a.py": starter, "b.py": "b\n"})
+			for path, content := range tc.server {
+				ws.Files[path] = content
+			}
+			res := ws.MergeChecked(tc.files, map[string]string{})
+			if len(res.Conflicts) != tc.wantConflicts {
+				t.Fatalf("conflicts=%v want %d", res.Conflicts, tc.wantConflicts)
+			}
+			var missing []string
+			for _, m := range res.Missing {
+				missing = append(missing, m.Path)
+			}
+			if len(missing) != len(tc.wantMissing) || (len(missing) > 0 && missing[0] != tc.wantMissing[0]) {
+				t.Fatalf("missing=%v want %v", missing, tc.wantMissing)
+			}
+			got := ws.Snapshot()
+			for path, want := range tc.wantFiles {
+				if got[path] != want {
+					t.Fatalf("%s=%q want %q", path, got[path], want)
+				}
+			}
+		})
+	}
+}
+
+// Review repro: the file went 1 -> 2 (manual sync) -> 1 (approved AI
+// edit). It matches its initial version again, but an editor without hashes
+// still holding 2 must not overwrite the approved edit.
+func TestMergeChecked_WrittenFileNeedsABase(t *testing.T) {
+	const one, two = "x = 1\n", "x = 2\n"
+	ws := NewWorkspace(map[string]string{"a.py": one})
+	if res := ws.MergeChecked(map[string]string{"a.py": two}, map[string]string{}); len(res.Conflicts) != 0 {
+		t.Fatalf("manual sync: %+v", res)
+	}
+	if _, err := ws.Update("a.py", func(string, bool) (string, error) { return one, nil }); err != nil {
+		t.Fatalf("AI edit: %v", err)
+	}
+
+	res := ws.MergeChecked(map[string]string{"a.py": two}, map[string]string{})
+	if len(res.Conflicts) != 1 || res.Conflicts[0].ServerContent != one {
+		t.Fatalf("lost-hash editor overwrote the approved edit: %+v", res)
+	}
+	if got, _ := ws.Get("a.py"); got != one {
+		t.Fatalf("a.py=%q", got)
+	}
+}
+
+func TestSealIfInSync(t *testing.T) {
+	const starter, aiEdit = "x = 1\n", "x = 2\n"
+	newWS := func() *Workspace {
+		ws := NewWorkspace(map[string]string{"a.py": starter})
+		ws.Set("a.py", aiEdit)
+		return ws
+	}
+
+	t.Run("a stale editor gets a conflict and nothing is sealed", func(t *testing.T) {
+		ws := newWS()
+		res := ws.SealIfInSync(map[string]string{"a.py": starter}, nil)
+		if res.Sealed || len(res.Conflicts) != 1 || res.Conflicts[0].ServerContent != aiEdit {
+			t.Fatalf("stale: %+v", res)
+		}
+		if got, _ := ws.Get("a.py"); got != aiEdit {
+			t.Fatalf("check wrote a.py=%q", got)
+		}
+		if _, err := ws.Update("a.py", func(string, bool) (string, error) { return "x = 3\n", nil }); err != nil {
+			t.Fatalf("workspace sealed after a conflict: %v", err)
+		}
+	})
+
+	t.Run("a missing backend file blocks the seal", func(t *testing.T) {
+		ws := newWS()
+		ws.Set("new.py", "n\n")
+		res := ws.SealIfInSync(map[string]string{"a.py": aiEdit}, map[string]string{"a.py": ContentHash(aiEdit)})
+		if res.Sealed || len(res.Missing) != 1 || res.Missing[0].Path != "new.py" {
+			t.Fatalf("missing: %+v", res)
+		}
+	})
+
+	t.Run("in sync with manual edits seals until unsealed", func(t *testing.T) {
+		ws := newWS()
+		res := ws.SealIfInSync(map[string]string{"a.py": aiEdit + "# mine\n"}, map[string]string{"a.py": ContentHash(aiEdit)})
+		if !res.Sealed || len(res.Conflicts) != 0 {
+			t.Fatalf("in sync: %+v", res)
+		}
+		if _, err := ws.Update("a.py", func(string, bool) (string, error) { return "late\n", nil }); !errors.Is(err, ErrWorkspaceSealed) {
+			t.Fatalf("approval after the seal: err=%v", err)
+		}
+		if got := ws.MergeChecked(map[string]string{"a.py": "chat\n"}, map[string]string{}); !got.Sealed {
+			t.Fatalf("chat sync after the seal: %+v", got)
+		}
+		if got, _ := ws.Get("a.py"); got != aiEdit {
+			t.Fatalf("sealed workspace changed: %q", got)
+		}
+		ws.Unseal()
+		if _, err := ws.Update("a.py", func(string, bool) (string, error) { return "x = 4\n", nil }); err != nil {
+			t.Fatalf("after unseal: %v", err)
+		}
+	})
+
+	t.Run("a second seal is refused and leaves the first in place", func(t *testing.T) {
+		ws := newWS()
+		files, base := map[string]string{"a.py": aiEdit}, map[string]string{"a.py": ContentHash(aiEdit)}
+		if first := ws.SealIfInSync(files, base); !first.Sealed {
+			t.Fatalf("first seal: %+v", first)
+		}
+		second := ws.SealIfInSync(files, base)
+		if !second.AlreadySealed || second.Sealed {
+			t.Fatalf("second seal: %+v", second)
+		}
+		if _, err := ws.Update("a.py", func(string, bool) (string, error) { return "late\n", nil }); !errors.Is(err, ErrWorkspaceSealed) {
+			t.Fatalf("approval while the first submit holds the seal: err=%v", err)
+		}
+	})
 }

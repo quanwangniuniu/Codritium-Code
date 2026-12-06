@@ -34,6 +34,24 @@ type Tool interface {
 type Workspace struct {
 	mu    sync.RWMutex
 	Files map[string]string // path -> contents
+	// Initial is the ContentHash of each file when the Agent was created
+	// (see NewWorkspace). Syncs fall back to it for paths the editor sends
+	// no base hash for, as long as the file was never written. Read-only
+	// after construction.
+	Initial map[string]string
+	// touched marks paths written since construction: a file edited and
+	// then changed back may match Initial without being unchanged.
+	touched map[string]bool
+	// sealed is set once the session is being submitted: no more writes.
+	sealed bool
+}
+
+// markTouchedLocked records a write to path. Callers hold w.mu.
+func (w *Workspace) markTouchedLocked(path string) {
+	if w.touched == nil {
+		w.touched = map[string]bool{}
+	}
+	w.touched[path] = true
 }
 
 // Get returns one file's contents.
@@ -52,6 +70,7 @@ func (w *Workspace) Set(path, content string) {
 		w.Files = map[string]string{}
 	}
 	w.Files[path] = content
+	w.markTouchedLocked(path)
 }
 
 // Update replaces one file with fn's result while holding the write lock,
@@ -60,6 +79,9 @@ func (w *Workspace) Set(path, content string) {
 func (w *Workspace) Update(path string, fn func(current string, exists bool) (string, error)) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.sealed {
+		return "", ErrWorkspaceSealed
+	}
 	current, exists := w.Files[path]
 	updated, err := fn(current, exists)
 	if err != nil {
@@ -69,6 +91,7 @@ func (w *Workspace) Update(path string, fn func(current string, exists bool) (st
 		w.Files = map[string]string{}
 	}
 	w.Files[path] = updated
+	w.markTouchedLocked(path)
 	return updated, nil
 }
 
