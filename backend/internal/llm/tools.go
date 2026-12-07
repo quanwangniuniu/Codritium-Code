@@ -2,6 +2,8 @@ package llm
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -32,6 +34,24 @@ type Tool interface {
 type Workspace struct {
 	mu    sync.RWMutex
 	Files map[string]string // path -> contents
+	// Initial is the ContentHash of each file when the Agent was created
+	// (see NewWorkspace). Syncs fall back to it for paths the editor sends
+	// no base hash for, as long as the file was never written. Read-only
+	// after construction.
+	Initial map[string]string
+	// touched marks paths written since construction: a file edited and
+	// then changed back may match Initial without being unchanged.
+	touched map[string]bool
+	// sealed is set once the session is being submitted: no more writes.
+	sealed bool
+}
+
+// markTouchedLocked records a write to path. Callers hold w.mu.
+func (w *Workspace) markTouchedLocked(path string) {
+	if w.touched == nil {
+		w.touched = map[string]bool{}
+	}
+	w.touched[path] = true
 }
 
 // Get returns one file's contents.
@@ -50,18 +70,46 @@ func (w *Workspace) Set(path, content string) {
 		w.Files = map[string]string{}
 	}
 	w.Files[path] = content
+	w.markTouchedLocked(path)
 }
 
-// Merge writes several files at once.
-func (w *Workspace) Merge(files map[string]string) {
+// Update replaces one file with fn's result while holding the write lock,
+// so nothing can change the file between fn reading it and the write.
+// When fn returns an error the file is left as it was.
+func (w *Workspace) Update(path string, fn func(current string, exists bool) (string, error)) (string, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.sealed {
+		return "", ErrWorkspaceSealed
+	}
+	current, exists := w.Files[path]
+	updated, err := fn(current, exists)
+	if err != nil {
+		return "", err
+	}
 	if w.Files == nil {
-		w.Files = make(map[string]string, len(files))
+		w.Files = map[string]string{}
 	}
-	for path, content := range files {
-		w.Files[path] = content
+	w.Files[path] = updated
+	w.markTouchedLocked(path)
+	return updated, nil
+}
+
+// Hash returns ContentHash of one file, or "" and false when it is absent.
+func (w *Workspace) Hash(path string) (string, bool) {
+	content, ok := w.Get(path)
+	if !ok {
+		return "", false
 	}
+	return ContentHash(content), true
+}
+
+// ContentHash fingerprints file contents as "sha256:<hex>". The frontend
+// computes the same value with crypto.subtle, so both sides can tell
+// whether they hold the same version of a file.
+func ContentHash(content string) string {
+	sum := sha256.Sum256([]byte(content))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // Snapshot returns a copy that is safe to read without the lock.
@@ -112,6 +160,18 @@ type ToolDeps struct {
 	// RunCommand tools read and write under. Nil disables those tools
 	// gracefully.
 	TmpFS *SessionTmpFS
+	// FileEdit, when set, pins a FileEdit to the file version the candidate
+	// reviewed. Nil (auto-run or tests) applies the edit to whatever is there.
+	FileEdit *FileEditGuard
+}
+
+// FileEditGuard carries the file version a FileEdit proposal was built on,
+// and receives the contents FileEdit actually stored.
+type FileEditGuard struct {
+	Exists bool   // the file existed when the edit was proposed
+	Hash   string // its ContentHash then, when Exists
+	// Written is set by a successful FileEdit to the stored contents.
+	Written string
 }
 
 // Registry is a Name → Tool map used by the main loop.
@@ -262,113 +322,6 @@ func optionalPositiveInt(
 		return 0, true, fmt.Errorf("%s must be a positive integer", key)
 	}
 	return int(number), true, nil
-}
-
-// ─── FileEdit ───────────────────────────────────────────────────────────
-
-type fileEditTool struct{}
-
-func (fileEditTool) Name() string { return "FileEdit" }
-
-func (fileEditTool) Spec() ToolSpec {
-	return ToolSpec{
-		Name: "FileEdit",
-		Description: "Replace one exact code block in a workspace file. For an existing file, provide " +
-			"path, exact old_text, and new_text. Include enough surrounding context for old_text to match " +
-			"exactly once. For a new file, provide path and new_text without old_text. The candidate must " +
-			"approve and may modify the patch before it lands.",
-		InputSchema: map[string]any{
-			"type": "object",
-			"properties": map[string]any{
-				"path": map[string]any{
-					"type":        "string",
-					"description": "Workspace-relative file path.",
-				},
-				"old_text": map[string]any{
-					"type": "string",
-					"description": "Exact existing code block to replace. " +
-						"Required when editing an existing file.",
-				},
-				"new_text": map[string]any{
-					"type": "string",
-					"description": "Replacement code for old_text, or the complete " +
-						"contents when creating a new file.",
-				},
-				"content": map[string]any{
-					"type": "string",
-					"description": "Deprecated full-file replacement format retained " +
-						"for compatibility with stored conversations.",
-				},
-			},
-			"required": []string{"path"},
-			"anyOf": []any{
-				map[string]any{
-					"required": []string{"new_text"},
-				},
-				map[string]any{
-					"required": []string{"content"},
-				},
-			},
-		},
-	}
-}
-
-func (fileEditTool) Execute(
-	ctx context.Context,
-	input map[string]any,
-	deps ToolDeps,
-) (string, bool, error) {
-	path, _ := input["path"].(string)
-	if path == "" {
-		return `{"error":"path required"}`, true, nil
-	}
-	if err := checkDeny("FileEdit", path, deps.Deny); err != nil {
-		return fmt.Sprintf(`{"error":%q}`, err.Error()), true, nil
-	}
-
-	var updated string
-
-	if content, ok := input["content"].(string); ok {
-		// Preserve compatibility with stored full-file FileEdit calls.
-		updated = content
-	} else {
-		oldText, _ := input["old_text"].(string)
-		newText, newTextOK := input["new_text"].(string)
-		if !newTextOK {
-			return `{"error":"new_text required"}`, true, nil
-		}
-
-		current, exists := deps.Workspace.Get(path)
-		if !exists {
-			if oldText != "" {
-				return `{"error":"cannot replace old_text in a file that does not exist"}`, true, nil
-			}
-			updated = newText
-		} else {
-			if oldText == "" {
-				return `{"error":"old_text required for an existing file"}`, true, nil
-			}
-
-			matches := strings.Count(current, oldText)
-			if matches == 0 {
-				return `{"error":"old_text was not found"}`, true, nil
-			}
-			if matches > 1 {
-				return `{"error":"old_text matched more than once"}`, true, nil
-			}
-
-			updated = strings.Replace(current, oldText, newText, 1)
-		}
-	}
-
-	deps.Workspace.Set(path, updated)
-
-	resp, _ := json.Marshal(map[string]any{
-		"applied": true,
-		"path":    path,
-		"size":    len(updated),
-	})
-	return string(resp), false, nil
 }
 
 // ─── RunTests ───────────────────────────────────────────────────────────

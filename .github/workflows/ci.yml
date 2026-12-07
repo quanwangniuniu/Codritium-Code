@@ -68,3 +68,57 @@ jobs:
       - name: Build
         working-directory: frontend
         run: npx next build
+
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    # Playwright drives the real backend and frontend against a fake Ollama
+    # (frontend/e2e/fake-ollama.mjs); no model or API key is needed.
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: codritium
+          POSTGRES_PASSWORD: codritium
+          POSTGRES_DB: codritium
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+        ports:
+          - 5434:5432
+    env:
+      E2E_DATABASE_URL: postgres://codritium:codritium@localhost:5434/codritium_e2e?sslmode=disable
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: '1.26'
+          cache-dependency-path: backend/go.sum
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '20'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: Install
+        working-directory: frontend
+        run: npm ci
+      - name: Install Chromium
+        working-directory: frontend
+        run: npx playwright install --with-deps chromium
+      - name: Build backend
+        working-directory: backend
+        run: go build ./...
+      - name: E2E tests
+        working-directory: frontend
+        run: npm run test:e2e
+      - name: Upload report
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-report
+          path: |
+            frontend/playwright-report
+            frontend/test-results
+          retention-days: 7

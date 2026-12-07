@@ -3,11 +3,14 @@ import type { ProblemSession } from "./session-store";
 import {
   applyFileChange,
   applyToolResult,
+  approveDecision,
   attachToolResult,
   markPatchResolved,
   panesOf,
   parseToolPath,
+  parseToolResult,
   patchFromProposal,
+  patchStats,
   updateTextMessage,
 } from "./workspace-state";
 import type { ChatMessage, StreamEnvelope } from "../types";
@@ -121,6 +124,7 @@ describe("tool proposals", () => {
       path: "a.py",
       oldContent: "before\nvalue = None\nafter\n",
       newContent: 'before\nvalue = "fixed"\nafter\n',
+      proposedContent: 'before\nvalue = "fixed"\nafter\n',
       auto: false,
     });
   });
@@ -177,6 +181,185 @@ describe("tool proposals", () => {
   });
 });
 
+describe("backend FileEdit content", () => {
+  function proposal(payload: Record<string, unknown>): StreamEnvelope {
+    return {
+      session_id: "s1",
+      seq: 1,
+      kind: "tool_use_proposed",
+      emitted_at: "",
+      payload: { tool: "FileEdit", tool_use_id: "tu1", auto: false, ...payload },
+    };
+  }
+
+  it("previews after_content instead of recomputing the edit", () => {
+    const env = proposal({
+      input_summary: "Edit a.py",
+      input: { path: "a.py", old_text: "x", new_text: "y" },
+      path: "a.py",
+      before_hash: "sha256:abc",
+      after_content: "computed by the backend\n",
+    });
+
+    expect(patchFromProposal(env, { "a.py": "x x\n" })).toMatchObject({
+      path: "a.py",
+      oldContent: "x x\n",
+      newContent: "computed by the backend\n",
+      proposedContent: "computed by the backend\n",
+      beforeHash: "sha256:abc",
+    });
+  });
+
+  it("keeps an emptied file empty", () => {
+    const env = proposal({
+      input: { path: "a.py", content: "ignored" },
+      path: "a.py",
+      before_hash: "sha256:abc",
+      after_content: "",
+    });
+    expect(patchFromProposal(env, { "a.py": "x" })).toMatchObject({
+      newContent: "",
+      proposedContent: "",
+    });
+  });
+
+  it("treats $ patterns in a legacy new_text literally", () => {
+    const env = proposal({
+      input: { path: "a.py", old_text: "price", new_text: "cost$&" },
+    });
+    expect(patchFromProposal(env, { "a.py": "price = 1\n" }).newContent).toBe(
+      "cost$& = 1\n",
+    );
+  });
+
+  it("keeps the empty before_hash of a new file", () => {
+    const env = proposal({
+      path: "new.py",
+      before_hash: "",
+      after_content: "print(1)",
+    });
+    expect(patchFromProposal(env, {}).beforeHash).toBe("");
+  });
+
+  it("marks a structured proposal without before_hash as a server-side creation", () => {
+    const env = proposal({
+      path: "new.py",
+      after_content: "print(1)\n",
+      after_hash: "sha256:abc",
+    });
+    expect(patchFromProposal(env, { "new.py": "" })).toMatchObject({
+      oldContent: "",
+      newContent: "print(1)\n",
+      beforeHash: "",
+    });
+  });
+
+  it("leaves beforeHash unset for an older proposal without version information", () => {
+    const env = proposal({
+      input: { path: "a.py", old_text: "x", new_text: "y" },
+    });
+    const patch = patchFromProposal(env, { "a.py": "x\n" });
+    expect(patch.beforeHash).toBeUndefined();
+    expect("beforeHash" in patch).toBe(false);
+  });
+
+  it("parses a FileEdit tool_result", () => {
+    expect(
+      parseToolResult({
+        tool_use_id: "tu1",
+        is_error: false,
+        output_summary: "ok",
+        duration_ms: 12,
+        path: "a.py",
+        after_content: "",
+        after_hash: "sha256:e3b0",
+      }),
+    ).toEqual({
+      toolUseId: "tu1",
+      result: {
+        summary: "ok",
+        isError: false,
+        durationMs: 12,
+        path: "a.py",
+        afterContent: "",
+        afterHash: "sha256:e3b0",
+      },
+    });
+  });
+
+  it("parses a tool_result without content", () => {
+    expect(
+      parseToolResult({ tool_use_id: "tu2", is_error: true, output_summary: "no" }),
+    ).toEqual({ toolUseId: "tu2", result: { summary: "no", isError: true } });
+  });
+});
+
+describe("patchStats", () => {
+  const pending = {
+    sessionId: "s",
+    toolUseId: "tu1",
+    tool: "FileEdit",
+    inputSummary: "",
+    path: "a.py",
+    oldContent: "a\nb\nc",
+    newContent: "a\nB\nc",
+    proposedContent: "a\nB\nc",
+  };
+
+  it("counts the proposal when there is no draft", () => {
+    expect(patchStats(pending, undefined)).toEqual({ added: 1, removed: 1 });
+  });
+
+  it("counts the edited draft, not the proposal", () => {
+    expect(patchStats(pending, "a\nX\nY\nZ")).toEqual({ added: 3, removed: 2 });
+  });
+
+  it("counts a new file ending with a newline as additions only", () => {
+    expect(
+      patchStats({ ...pending, oldContent: "", newContent: "print(1)\n" }, undefined),
+    ).toEqual({ added: 1, removed: 0 });
+  });
+
+  it("is zero for tools without a diff", () => {
+    expect(patchStats({ ...pending, tool: "RunTests" }, "x")).toEqual({
+      added: 0,
+      removed: 0,
+    });
+  });
+});
+
+describe("approveDecision", () => {
+  const pending = {
+    sessionId: "s",
+    toolUseId: "tu1",
+    tool: "FileEdit",
+    inputSummary: "",
+    path: "a.py",
+    proposedContent: "x = 2\n",
+  };
+
+  it("approves an untouched draft", () => {
+    expect(approveDecision(pending, "x = 2\n")).toEqual({ kind: "approve" });
+  });
+
+  it("sends an edited draft as a modify", () => {
+    expect(approveDecision(pending, "x = 3\n")).toEqual({
+      kind: "modify",
+      modifiedInput: JSON.stringify({ path: "a.py", content: "x = 3\n" }),
+    });
+  });
+
+  it("sends an emptied draft as a modify", () => {
+    expect(approveDecision(pending, "")).toMatchObject({ kind: "modify" });
+  });
+
+  it("approves tools without a draft", () => {
+    expect(
+      approveDecision({ ...pending, tool: "RunTests", proposedContent: undefined }, ""),
+    ).toEqual({ kind: "approve" });
+  });
+});
+
 describe("message helpers", () => {
   const pending = {
     sessionId: "s",
@@ -220,45 +403,45 @@ describe("message helpers", () => {
     expect(out[0]).toBe(messages[0]);
   });
 
-  it("applies an approved FileEdit after a successful tool result", () => {
-    const stagedMessages = markPatchResolved(messages, "tu1", "approve", {
-      path: "new.py",
-      content: "print('ok')",
-    });
-
-    const currentSession = session({
-      messages: stagedMessages,
-    });
-
-    const out = applyToolResult(currentSession, "tu1", {
+  it("applies the content the backend wrote on a successful FileEdit", () => {
+    const out = applyToolResult(session({ messages }), "tu1", {
       summary: "applied",
       isError: false,
+      path: "new.py",
+      afterContent: "print('ok')",
     });
 
     expect(out.fileContents["new.py"]).toBe("print('ok')");
+    expect(out.messages[2]).toMatchObject({ toolResult: { isError: false } });
   });
 
-  it("does not apply an approved FileEdit after a failed tool result", () => {
-    const stagedMessages = markPatchResolved(messages, "tu1", "approve", {
-      path: "test_answer.py",
-      content: "hidden",
+  it("applies an emptied file", () => {
+    const out = applyToolResult(session({ messages }), "tu1", {
+      summary: "applied",
+      isError: false,
+      path: "a.py",
+      afterContent: "",
     });
+    expect(out.fileContents["a.py"]).toBe("");
+  });
 
-    const currentSession = session({
-      messages: stagedMessages,
-    });
-
-    const out = applyToolResult(currentSession, "tu1", {
-      summary: "hidden test file is protected",
+  it("leaves the editor alone when the FileEdit failed", () => {
+    const out = applyToolResult(session({ messages }), "tu1", {
+      summary: "file changed since the edit was proposed",
       isError: true,
+      path: "a.py",
     });
 
-    expect(out.fileContents["test_answer.py"]).toBeUndefined();
-    expect(out.messages[2]).toMatchObject({
-      toolResult: {
-        isError: true,
-      },
+    expect(out.fileContents["a.py"]).toBe("a");
+    expect(out.messages[2]).toMatchObject({ toolResult: { isError: true } });
+  });
+
+  it("leaves the editor alone for results without content", () => {
+    const out = applyToolResult(session({ messages }), "tu1", {
+      summary: "3 passed",
+      isError: false,
     });
+    expect(out.fileContents).toEqual({ "a.py": "a", "b.py": "b" });
   });
 
   it("updates only the targeted text message", () => {
