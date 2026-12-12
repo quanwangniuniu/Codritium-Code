@@ -1,9 +1,6 @@
 package problems
 
-import (
-	"encoding/json"
-	"errors"
-)
+import "errors"
 
 // ErrNotFound means no problem has that slug.
 var ErrNotFound = errors.New("problem not found")
@@ -22,6 +19,12 @@ const CategoryCompanyPremium = "company_premium"
 const (
 	VariantAsIs     = "as-is"
 	VariantStripped = "stripped"
+)
+
+// Test kinds in problem_tests. Hidden tests are only run by the grader.
+const (
+	TestKindHidden = "hidden"
+	TestKindSample = "sample"
 )
 
 // Brief is a catalog row.
@@ -56,20 +59,9 @@ type Problem struct {
 // RequiresPro reports whether the problem is behind the paid tier.
 func (p *Problem) RequiresPro() bool { return p.Category == CategoryCompanyPremium }
 
-// StarterFiles maps filename -> variant -> content, as stored in the seed.
+// StarterFiles maps filename -> variant -> content, one entry per
+// problem_files row.
 type StarterFiles map[string]map[string]string
-
-// ParseStarterFiles decodes the starter_files JSON column.
-func ParseStarterFiles(raw []byte) (StarterFiles, error) {
-	var sf StarterFiles
-	if len(raw) == 0 {
-		return StarterFiles{}, nil
-	}
-	if err := json.Unmarshal(raw, &sf); err != nil {
-		return nil, err
-	}
-	return sf, nil
-}
 
 // Variant flattens to filename -> content for one variant, falling back to
 // "as-is" for files that lack the requested variant. This was written out

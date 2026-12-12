@@ -3,6 +3,7 @@ package problems
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -35,30 +36,107 @@ func (s Store) List(ctx context.Context, status string) ([]Brief, error) {
 	return out, rows.Err()
 }
 
-// Get loads one problem, or ErrNotFound.
+// Get loads one problem with its starter files (problem_files) and tests
+// (problem_tests), or ErrNotFound.
 func (s Store) Get(ctx context.Context, slug string) (*Problem, error) {
 	p := &Problem{Slug: slug}
-	var starter []byte
 	err := s.Pool.QueryRow(ctx, `
 		SELECT id::text, title, category, difficulty, readme_md, strip_variant, status,
-		       COALESCE(tags, '{}'), starter_files::text,
-		       sample_test_filename, sample_test_content,
-		       hidden_test_file, COALESCE(hidden_test_content, '')
+		       COALESCE(tags, '{}')
 		FROM problems WHERE slug = $1`, slug,
-	).Scan(&p.ID, &p.Title, &p.Category, &p.Difficulty, &p.ReadmeMD, &p.StripVariant, &p.Status,
-		&p.Tags, &starter,
-		&p.SampleTestFilename, &p.SampleTestContent,
-		&p.HiddenTestFile, &p.HiddenTestContent)
+	).Scan(&p.ID, &p.Title, &p.Category, &p.Difficulty, &p.ReadmeMD, &p.StripVariant, &p.Status, &p.Tags)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
 	if err != nil {
 		return nil, err
 	}
-	if p.Starter, err = ParseStarterFiles(starter); err != nil {
+	if err := s.loadStarterFiles(ctx, p); err != nil {
+		return nil, err
+	}
+	if err := s.loadTests(ctx, p); err != nil {
 		return nil, err
 	}
 	return p, nil
+}
+
+// loadStarterFiles fills p.Starter as filename -> variant -> content. Every
+// imported problem has at least one file, so none is an error.
+func (s Store) loadStarterFiles(ctx context.Context, p *Problem) error {
+	rows, err := s.Pool.Query(ctx,
+		`SELECT path, variant, content FROM problem_files WHERE problem_id = $1::uuid`, p.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	sf := StarterFiles{}
+	for rows.Next() {
+		var path, variant, content string
+		if err := rows.Scan(&path, &variant, &content); err != nil {
+			return err
+		}
+		if sf[path] == nil {
+			sf[path] = map[string]string{}
+		}
+		sf[path][variant] = content
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if len(sf) == 0 {
+		return fmt.Errorf("problem %s has no starter files", p.Slug)
+	}
+	p.Starter = sf
+	return nil
+}
+
+// loadTests fills p's hidden test, which every problem must have, and its
+// optional sample test.
+func (s Store) loadTests(ctx context.Context, p *Problem) error {
+	rows, err := s.Pool.Query(ctx,
+		`SELECT kind, filename, content FROM problem_tests WHERE problem_id = $1::uuid`, p.ID)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var kind, filename, content string
+		if err := rows.Scan(&kind, &filename, &content); err != nil {
+			return err
+		}
+		switch kind {
+		case TestKindHidden:
+			if p.HiddenTestFile != "" {
+				return fmt.Errorf("problem %s has more than one hidden test", p.Slug)
+			}
+			p.HiddenTestFile, p.HiddenTestContent = filename, content
+		case TestKindSample:
+			if p.SampleTestFilename != nil {
+				return fmt.Errorf("problem %s has more than one sample test", p.Slug)
+			}
+			p.SampleTestFilename, p.SampleTestContent = &filename, &content
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if p.HiddenTestFile == "" {
+		return fmt.Errorf("problem %s has no hidden test", p.Slug)
+	}
+	return nil
+}
+
+// ImportStatus counts all problems, and those with no starter files or no
+// hidden test: rows cmd/import-problems has not (fully) imported. Get fails
+// for those.
+func (s Store) ImportStatus(ctx context.Context) (total, incomplete int, err error) {
+	err = s.Pool.QueryRow(ctx, `
+		SELECT count(*),
+		       count(*) FILTER (WHERE
+		           NOT EXISTS (SELECT 1 FROM problem_files f WHERE f.problem_id = p.id)
+		           OR NOT EXISTS (SELECT 1 FROM problem_tests t WHERE t.problem_id = p.id AND t.kind = 'hidden'))
+		FROM problems p`).Scan(&total, &incomplete)
+	return total, incomplete, err
 }
 
 // Exists reports whether a problem with slug exists (any status).

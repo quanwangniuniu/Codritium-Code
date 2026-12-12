@@ -13,7 +13,7 @@ import (
 
 	"codritium/backend/internal/config"
 	"codritium/backend/internal/migrate"
-	"codritium/backend/internal/problems/seed"
+	"codritium/backend/internal/problems/importer"
 )
 
 // DefaultTestDSN is a dedicated database next to the dev one, so tests
@@ -49,7 +49,7 @@ func openTestDB() (*pgxpool.Pool, error) {
 		p.Close()
 		return nil, fmt.Errorf("migrate test db: %w", err)
 	}
-	if err := seed.FromDir(ctx, p, paths.ProblemsSeed); err != nil {
+	if _, err := importer.SyncDir(ctx, p, paths.ProblemsSeed); err != nil {
 		p.Close()
 		return nil, fmt.Errorf("seed test db: %w", err)
 	}

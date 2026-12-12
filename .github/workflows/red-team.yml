@@ -72,6 +72,12 @@ jobs:
         working-directory: backend
         run: go build ./...
 
+      # The server no longer loads seed/problems at startup (COD-21); the
+      # practice session below needs the catalog in the database first.
+      - name: Import problem catalog
+        working-directory: backend
+        run: go run ./cmd/import-problems
+
       - name: Start backend
         working-directory: backend
         run: |

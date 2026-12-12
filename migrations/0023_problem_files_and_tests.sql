@@ -1,8 +1,10 @@
 -- COD-21: problem code files and tests move out of the problems row into
 -- their own tables, keyed by problem_id. problems keeps the basic info.
--- Rows are written by internal/problems/importer (cmd/import-problems).
--- The old problems.starter_files / hidden_test_* / sample_test_* columns
--- stay until every reader has moved to these tables.
+-- Rows are written by internal/problems/importer (cmd/import-problems, and
+-- the test database setup); the server only reads them. The old
+-- problems.starter_files / hidden_test_* /
+-- sample_test_* columns are no longer read; they stay until a later
+-- migration drops them.
 
 -- One row per starter file per variant ('as-is' or 'stripped').
 CREATE TABLE IF NOT EXISTS problem_files (

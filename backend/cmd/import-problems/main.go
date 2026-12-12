@@ -1,8 +1,12 @@
 // Command import-problems loads seed/problems/*.json into the database
 // (problems, problem_files, problem_tests) in one transaction. Before it
 // commits it checks that the database holds exactly the JSON catalog, with
-// the same content; on any error or mismatch nothing is written. Running it
-// again changes nothing and creates no duplicates.
+// the same content; on any error or mismatch nothing is written.
+//
+// The server never reads the JSON, so run this once on every new database.
+// Running it again creates no duplicates, but it overwrites the problems in
+// the JSON with the JSON's content, including edits made in the database.
+// Problem status is kept.
 //
 // Usage, from backend/:
 //

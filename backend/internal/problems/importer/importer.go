@@ -4,8 +4,12 @@
 // commits, it reads everything back and compares it with the JSON; any
 // write error or mismatch rolls the whole import back.
 //
-// It must not import package problems: testutil may use it, and the
-// problems package's own tests import testutil.
+// cmd/import-problems runs it by hand, and the test database setup runs it
+// through SyncDir. The server never runs it: the database is the only
+// source of problems.
+//
+// It must not import package problems: testutil uses it, and the problems
+// package's own tests import testutil.
 package importer
 
 import (
@@ -15,6 +19,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -87,8 +92,22 @@ func CheckSchema(ctx context.Context, pool *pgxpool.Pool) error {
 	return nil
 }
 
-// LoadDir reads every *.json file in dir, fills in the same defaults the
-// boot seeder uses, and rejects files that would not import cleanly.
+// SyncDir imports dir into the database, for the test database setup.
+// Unlike cmd/import-problems it does not require the database to hold only
+// the JSON catalog. A missing dir is not an error: there is nothing to sync.
+func SyncDir(ctx context.Context, pool *pgxpool.Pool, dir string) (Result, error) {
+	if _, err := os.Stat(dir); errors.Is(err, fs.ErrNotExist) {
+		return Result{}, nil
+	}
+	recs, err := LoadDir(dir)
+	if err != nil {
+		return Result{}, err
+	}
+	return Import(ctx, pool, recs, Options{})
+}
+
+// LoadDir reads every *.json file in dir, fills in defaults, and rejects
+// files that would not import cleanly.
 func LoadDir(dir string) ([]Record, error) {
 	entries, err := os.ReadDir(dir)
 	if err != nil {
@@ -131,9 +150,10 @@ func parse(body []byte, fileSlug string) (Record, error) {
 	return rec, Normalize(&rec)
 }
 
-// Normalize applies the boot seeder's defaults to rec and checks it. Unlike
-// the boot seeder, it does not drop a starter file named like the hidden
-// test: it rejects the record, so what is imported is exactly the JSON.
+// Normalize fills in rec's defaults (strip_variant "both", hidden test
+// "test_answer.py", no tags) and checks it. A starter file named like the
+// hidden test is rejected rather than dropped, so what is imported is
+// exactly the JSON and the hidden test never reaches the candidate.
 func Normalize(rec *Record) error {
 	if rec.Slug == "" || rec.Title == "" {
 		return errors.New("slug and title are required")
@@ -239,9 +259,10 @@ func testRows(rec *Record) []testRow {
 }
 
 // write upserts the problems row and makes its file and test rows match
-// rec. The old JSONB and test columns on problems are still written, as the
-// boot seeder does, until their readers move to the new tables. status is
-// left alone: operators manage it.
+// rec. The old starter_files / hidden_test_* / sample_test_* columns on
+// problems are no longer read but are still written until a migration drops
+// them (hidden_test_file is NOT NULL). status is left alone: operators
+// manage it.
 func write(ctx context.Context, tx pgx.Tx, rec *Record) error {
 	starterJSON, err := json.Marshal(rec.StarterFiles)
 	if err != nil {
@@ -470,7 +491,8 @@ func diffRows[T any](what string, got, want []T, key func(T) (string, string)) [
 	return diffs
 }
 
-// nullable stores "" as NULL, matching the boot seeder.
+// nullable stores "" as NULL, so "no sample test" stays NULL in the old
+// sample_test_* columns.
 func nullable(s string) any {
 	if s == "" {
 		return nil
