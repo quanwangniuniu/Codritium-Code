@@ -31,7 +31,8 @@ import (
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
-// Variants a starter file may have, and test kinds (see migration 0023).
+// Variants a starter file may have, and test kinds (see
+// migrations/golang/0023_problem_files_and_tests.up.sql).
 const (
 	variantAsIs     = "as-is"
 	variantStripped = "stripped"

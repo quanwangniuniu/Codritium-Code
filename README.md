@@ -29,7 +29,7 @@ Codritium/
 ├── frontend/       # Next.js app
 ├── sandbox/        # E2B integration helpers
 ├── scripts/        # strip_problem.py and other tooling
-├── migrations/     # Postgres schema migrations (001-...)
+├── migrations/     # Postgres schema migrations (see "Migrations")
 ├── seed/           # problem catalog JSON, loaded by cmd/import-problems
 ├── .env            # secrets (never committed)
 ├── .env.example
@@ -46,6 +46,15 @@ E2B_API_KEY=e2b_...
 DATABASE_URL=postgres://codritium:codritium@localhost:5432/codritium?sslmode=disable
 COOKIE_SECRET=...
 ```
+
+## Migrations
+
+The server applies migrations at startup (`cmd/import-problems` does too), in this order:
+
+1. `migrations/0001_…sql` to `0022_…sql`: the original runner (`internal/migrate`), one row per file in `schema_migrations`.
+2. `migrations/golang/`: [golang-migrate](https://github.com/golang-migrate/migrate), tracked in `golang_schema_migrations`. **New schema changes go here**, as up-only files named `<version>_<name>.up.sql` continuing the numbering (the first is `0023_problem_files_and_tests.up.sql`). There are no down (rollback) files.
+
+The team is moving to golang-migrate; until then, do not add files directly in `migrations/`.
 
 ## Authentication
 

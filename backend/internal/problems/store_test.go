@@ -13,8 +13,9 @@ import (
 	"codritium/backend/internal/problems/importer"
 )
 
-// importFixture imports a small problem with a sample test and deletes it
-// (cascading to its files and tests) when the test ends.
+// importFixture imports a small problem with a sample test. The store tests
+// run on a database of their own (testutil.NewDatabase), dropped when the
+// test ends, so fixtures need no cleanup and never reach the shared catalog.
 func importFixture(t *testing.T, pool *pgxpool.Pool) importer.Record {
 	t.Helper()
 	rec := importer.Record{
@@ -34,9 +35,6 @@ func importFixture(t *testing.T, pool *pgxpool.Pool) importer.Record {
 		SampleTestContent:  "def test_sample():\n    assert True\n",
 		SoulPrebake:        "soul",
 	}
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM problems WHERE slug = $1`, rec.Slug)
-	})
 	if _, err := importer.Import(context.Background(), pool, []importer.Record{rec}, importer.Options{}); err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +42,7 @@ func importFixture(t *testing.T, pool *pgxpool.Pool) importer.Record {
 }
 
 func TestStore_GetReadsFilesAndTestsFromTheirTables(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
 	rec := importFixture(t, pool)
 
@@ -74,7 +72,7 @@ func TestStore_GetReadsFilesAndTestsFromTheirTables(t *testing.T) {
 }
 
 func TestStore_GetWithoutSampleTestLeavesItNil(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
 	rec := importFixture(t, pool)
 	if _, err := pool.Exec(ctx, `
@@ -92,12 +90,11 @@ func TestStore_GetWithoutSampleTestLeavesItNil(t *testing.T) {
 }
 
 func TestStore_ImportStatusCountsProblemsMissingFilesOrHiddenTest(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
 	s := Store{Pool: pool}
-	_, before, err := s.ImportStatus(ctx)
-	if err != nil {
-		t.Fatal(err)
+	if total, incomplete, err := s.ImportStatus(ctx); err != nil || total != 0 || incomplete != 0 {
+		t.Fatalf("empty database: total=%d incomplete=%d err=%v, want 0 0 nil", total, incomplete, err)
 	}
 
 	noFiles, noHidden := importFixture(t, pool), importFixture(t, pool)
@@ -112,20 +109,17 @@ func TestStore_ImportStatusCountsProblemsMissingFilesOrHiddenTest(t *testing.T) 
 		t.Fatal(err)
 	}
 
-	total, after, err := s.ImportStatus(ctx)
+	total, incomplete, err := s.ImportStatus(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if after-before != 2 {
-		t.Errorf("incomplete went from %d to %d, want +2 (no files, no hidden test)", before, after)
-	}
-	if total < 3 {
-		t.Errorf("total = %d, want at least the 3 fixtures", total)
+	if total != 3 || incomplete != 2 {
+		t.Errorf("total=%d incomplete=%d, want 3 problems with 2 incomplete (no files, no hidden test)", total, incomplete)
 	}
 }
 
 func TestStore_GetFailsWithoutStarterFiles(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
 	rec := importFixture(t, pool)
 	if _, err := pool.Exec(ctx, `
@@ -140,7 +134,7 @@ func TestStore_GetFailsWithoutStarterFiles(t *testing.T) {
 }
 
 func TestStore_GetFailsWithoutHiddenTest(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
 	rec := importFixture(t, pool)
 	if _, err := pool.Exec(ctx, `

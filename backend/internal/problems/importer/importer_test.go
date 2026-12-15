@@ -3,6 +3,7 @@ package importer_test
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,19 +17,11 @@ import (
 	"codritium/backend/internal/problems/importer"
 )
 
-// fixturePrefix marks problems these tests create, so they can be told
-// apart from the seeded catalog and cleaned up.
-const fixturePrefix = "zz-import-test-"
-
-// newSlug returns a fresh fixture slug whose problem is deleted (cascading
-// to its files and tests) when the test ends.
-func newSlug(t *testing.T, pool *pgxpool.Pool) string {
-	t.Helper()
-	slug := fixturePrefix + uuid.NewString()[:8]
-	t.Cleanup(func() {
-		_, _ = pool.Exec(context.Background(), `DELETE FROM problems WHERE slug = $1`, slug)
-	})
-	return slug
+// newSlug returns a fresh fixture slug. Every database test here runs on a
+// database of its own (testutil.NewDatabase), dropped when the test ends, so
+// fixtures need no cleanup and never reach the shared test database.
+func newSlug() string {
+	return "zz-import-test-" + uuid.NewString()[:8]
 }
 
 func fixture(slug string) importer.Record {
@@ -173,8 +166,8 @@ func TestLoadDir_FillsDefaults(t *testing.T) {
 }
 
 func TestImport_RejectsHiddenTestInStarterFiles(t *testing.T) {
-	pool := testutil.Pool(t)
-	slug := newSlug(t, pool)
+	pool := testutil.NewDatabase(t)
+	slug := newSlug()
 	rec := fixture(slug)
 	rec.StarterFiles["test_answer.py"] = map[string]string{"as-is": "leaked"}
 	_, err := importer.Import(context.Background(), pool, []importer.Record{rec}, importer.Options{})
@@ -187,16 +180,16 @@ func TestImport_RejectsHiddenTestInStarterFiles(t *testing.T) {
 }
 
 func TestCheckSchema_PassesOnMigratedDatabase(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	if err := importer.CheckSchema(context.Background(), pool); err != nil {
 		t.Fatal(err)
 	}
 }
 
 func TestImport_WritesFilesAndTestsAndIsRepeatable(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
-	slug := newSlug(t, pool)
+	slug := newSlug()
 
 	res, err := importer.Import(ctx, pool, []importer.Record{fixture(slug)}, importer.Options{})
 	if err != nil {
@@ -235,14 +228,26 @@ func TestImport_WritesFilesAndTestsAndIsRepeatable(t *testing.T) {
 	}
 }
 
-func TestImport_UpdatesChangesAndKeepsStatus(t *testing.T) {
-	pool := testutil.Pool(t)
+// Re-importing must update the problem in place: replacing the row would
+// change its UUID and, through ON DELETE CASCADE, delete its submissions.
+func TestImport_UpdatesContentAndKeepsStatusIDAndSubmissions(t *testing.T) {
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
-	slug := newSlug(t, pool)
+	slug := newSlug()
 	if _, err := importer.Import(ctx, pool, []importer.Record{fixture(slug)}, importer.Options{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := pool.Exec(ctx, `UPDATE problems SET status = 'disabled' WHERE slug = $1`, slug); err != nil {
+		t.Fatal(err)
+	}
+	var problemID, submissionID string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM problems WHERE slug = $1`, slug).Scan(&problemID); err != nil {
+		t.Fatal(err)
+	}
+	user := testutil.NewUser(t, pool, "user")
+	if err := pool.QueryRow(ctx,
+		`INSERT INTO submissions (user_id, problem_id) VALUES ($1, $2::uuid) RETURNING id::text`,
+		user.ID, problemID).Scan(&submissionID); err != nil {
 		t.Fatal(err)
 	}
 
@@ -276,11 +281,26 @@ func TestImport_UpdatesChangesAndKeepsStatus(t *testing.T) {
 	if got := count(t, pool, "problem_tests", slug); got != 2 {
 		t.Errorf("problem_tests rows = %d, want hidden + sample", got)
 	}
+
+	var idAfter, submissionProblem string
+	if err := pool.QueryRow(ctx, `SELECT id::text FROM problems WHERE slug = $1`, slug).Scan(&idAfter); err != nil {
+		t.Fatal(err)
+	}
+	if idAfter != problemID {
+		t.Errorf("problem id changed on re-import: %s -> %s", problemID, idAfter)
+	}
+	err = pool.QueryRow(ctx, `SELECT problem_id::text FROM submissions WHERE id = $1::uuid`, submissionID).Scan(&submissionProblem)
+	if err != nil {
+		t.Fatalf("submission lost on re-import: %v", err)
+	}
+	if submissionProblem != problemID {
+		t.Errorf("submission now points at %s, want %s", submissionProblem, problemID)
+	}
 }
 
 func TestImport_DryRunWritesNothing(t *testing.T) {
-	pool := testutil.Pool(t)
-	slug := newSlug(t, pool)
+	pool := testutil.NewDatabase(t)
+	slug := newSlug()
 	res, err := importer.Import(context.Background(), pool, []importer.Record{fixture(slug)}, importer.Options{DryRun: true})
 	if err != nil {
 		t.Fatal(err)
@@ -294,8 +314,8 @@ func TestImport_DryRunWritesNothing(t *testing.T) {
 }
 
 func TestImport_WriteErrorRollsBackEverything(t *testing.T) {
-	pool := testutil.Pool(t)
-	good, bad := newSlug(t, pool), newSlug(t, pool)
+	pool := testutil.NewDatabase(t)
+	good, bad := newSlug(), newSlug()
 	badRec := fixture(bad)
 	badRec.Category = "not-a-category" // rejected by the problems CHECK constraint
 
@@ -309,24 +329,111 @@ func TestImport_WriteErrorRollsBackEverything(t *testing.T) {
 	}
 }
 
+// tamperOnWrite makes the database store rows of table whose content is
+// marker differently from what the importer sends: mode "alter" changes the
+// content, "drop" silently skips the row. Only rows carrying the marker are
+// touched, so the rest of the import is stored as sent.
+func tamperOnWrite(t *testing.T, pool *pgxpool.Pool, table, marker, mode string) {
+	t.Helper()
+	ctx := context.Background()
+	name := "zz_import_tamper_" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	body := `NEW.content := NEW.content || ' (tampered)'; RETURN NEW;`
+	if mode == "drop" {
+		body = `RETURN NULL;`
+	}
+	t.Cleanup(func() {
+		_, _ = pool.Exec(ctx, fmt.Sprintf(`DROP TRIGGER IF EXISTS %s ON %s`, name, table))
+		_, _ = pool.Exec(ctx, fmt.Sprintf(`DROP FUNCTION IF EXISTS %s()`, name))
+	})
+	for _, stmt := range []string{
+		fmt.Sprintf(`CREATE FUNCTION %s() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN %s END $$`, name, body),
+		fmt.Sprintf(`CREATE TRIGGER %s BEFORE INSERT OR UPDATE ON %s FOR EACH ROW
+			WHEN (NEW.content = '%s') EXECUTE FUNCTION %s()`, name, table, marker, name),
+	} {
+		if _, err := pool.Exec(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// When what the database stored differs from the JSON, verification must
+// fail and undo the whole import: new problems and updates to existing ones.
+func TestImport_StoredContentMismatchRollsBackEverything(t *testing.T) {
+	cases := []struct {
+		name, table, mode, wantDiff string
+		mark                        func(r *importer.Record, marker string)
+	}{
+		{"file stored with different content", "problem_files", "alter", "file app.py (as-is) content differs",
+			func(r *importer.Record, m string) { r.StarterFiles["app.py"]["as-is"] = m }},
+		{"file row not stored", "problem_files", "drop", "file app.py (as-is) missing",
+			func(r *importer.Record, m string) { r.StarterFiles["app.py"]["as-is"] = m }},
+		{"hidden test stored with different content", "problem_tests", "alter", "test hidden test_answer.py content differs",
+			func(r *importer.Record, m string) { r.HiddenTestContent = m }},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			pool := testutil.NewDatabase(t)
+			ctx := context.Background()
+			existing, tampered := newSlug(), newSlug()
+			if _, err := importer.Import(ctx, pool, []importer.Record{fixture(existing)}, importer.Options{}); err != nil {
+				t.Fatal(err)
+			}
+
+			marker := "tamper-" + uuid.NewString()
+			tamperOnWrite(t, pool, c.table, marker, c.mode)
+			update := fixture(existing)
+			update.ReadmeMD = "# v2\n"
+			update.StarterFiles["util.py"]["as-is"] = "X = 2\n"
+			bad := fixture(tampered)
+			c.mark(&bad, marker)
+
+			_, err := importer.Import(ctx, pool, []importer.Record{update, bad}, importer.Options{})
+			if err == nil || !strings.Contains(err.Error(), "verification failed") ||
+				!strings.Contains(err.Error(), tampered+": "+c.wantDiff) {
+				t.Fatalf("err = %v, want a verification failure naming %q", err, c.wantDiff)
+			}
+
+			var readme, util string
+			if err := pool.QueryRow(ctx, `
+				SELECT p.readme_md, f.content FROM problems p
+				JOIN problem_files f ON f.problem_id = p.id AND f.path = 'util.py' AND f.variant = 'as-is'
+				WHERE p.slug = $1`, existing).Scan(&readme, &util); err != nil {
+				t.Fatal(err)
+			}
+			if readme != fixture(existing).ReadmeMD || util != "X = 1\n" {
+				t.Errorf("existing problem changed by a failed import: readme=%q util.py=%q", readme, util)
+			}
+			if problemExists(t, pool, tampered) {
+				t.Error("new problem kept although the import failed")
+			}
+		})
+	}
+}
+
 func TestImport_ExactCatalogRejectsProblemsMissingFromJSON(t *testing.T) {
-	pool := testutil.Pool(t)
-	slug := newSlug(t, pool)
-	// The test database already holds the seeded catalog, which is not in
-	// this one-problem import.
-	_, err := importer.Import(context.Background(), pool,
-		[]importer.Record{fixture(slug)}, importer.Options{ExactCatalog: true})
-	if err == nil || !strings.Contains(err.Error(), "not in the JSON") {
-		t.Fatalf("err = %v, want a verification failure about extra problems", err)
+	pool := testutil.NewDatabase(t)
+	ctx := context.Background()
+	earlier, slug := newSlug(), newSlug()
+	// A problem already in the database that the next import does not list.
+	if _, err := importer.Import(ctx, pool, []importer.Record{fixture(earlier)}, importer.Options{}); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := importer.Import(ctx, pool, []importer.Record{fixture(slug)}, importer.Options{ExactCatalog: true})
+	if err == nil || !strings.Contains(err.Error(), earlier+": in the database but not in the JSON") {
+		t.Fatalf("err = %v, want a verification failure naming %s", err, earlier)
 	}
 	if problemExists(t, pool, slug) {
 		t.Error("verification failed but the import was committed")
 	}
+	if !problemExists(t, pool, earlier) {
+		t.Error("the problem missing from the JSON was deleted")
+	}
 }
 
 func TestImport_RejectsDuplicateSlugs(t *testing.T) {
-	pool := testutil.Pool(t)
-	slug := newSlug(t, pool)
+	pool := testutil.NewDatabase(t)
+	slug := newSlug()
 	_, err := importer.Import(context.Background(), pool,
 		[]importer.Record{fixture(slug), fixture(slug)}, importer.Options{})
 	if err == nil || !strings.Contains(err.Error(), "appears twice") {
@@ -334,8 +441,11 @@ func TestImport_RejectsDuplicateSlugs(t *testing.T) {
 	}
 }
 
+// The whole catalog imported into a new, empty database (as on a new
+// environment) matches the JSON exactly. The database is this test's own, so
+// problems other tests create cannot appear in the exact-catalog check.
 func TestImport_WholeSeedMatchesJSON(t *testing.T) {
-	pool := testutil.Pool(t)
+	pool := testutil.NewDatabase(t)
 	ctx := context.Background()
 	paths, err := config.ResolvePaths()
 	if err != nil {
@@ -347,10 +457,6 @@ func TestImport_WholeSeedMatchesJSON(t *testing.T) {
 	}
 	if len(recs) == 0 {
 		t.Skip("no seed problems")
-	}
-	// Fixtures left by an interrupted run would fail the exact-catalog check.
-	if _, err := pool.Exec(ctx, `DELETE FROM problems WHERE slug LIKE $1`, fixturePrefix+"%"); err != nil {
-		t.Fatal(err)
 	}
 
 	wantFiles := 0
