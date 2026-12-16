@@ -11,11 +11,11 @@ import (
 	"github.com/google/uuid"
 
 	"codritium/backend/internal/auth"
-	"codritium/backend/internal/grader"
 	"codritium/backend/internal/grading"
 	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/problems"
 	"codritium/backend/internal/sessions"
+	"codritium/backend/internal/testrun"
 )
 
 // RateLimitPerHour caps new submissions per user per rolling hour. Each
@@ -40,7 +40,7 @@ type Handler struct {
 	Store    Store
 	Problems problems.Store
 	Sessions sessions.Store
-	Sandbox  grading.Sandbox // runs the sample test before accepting
+	Tests    testrun.Service // runs the sample test before accepting
 	Grading  Enqueuer
 	Agents   AgentDropper // optional
 }
@@ -127,7 +127,7 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	starter := prob.Starter.Variant(req.Variant)
 
-	if !h.passesSampleTest(w, r, prob, starter, req.CodeFiles) {
+	if !h.passesSampleTest(w, r, prob, sessionID, req.CodeFiles) {
 		return
 	}
 
@@ -179,18 +179,18 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 // passesSampleTest runs the problem's visible sample test. On failure it
 // writes a 422 with the diagnostic so the candidate can fix it without
 // spending a grader run.
-func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *problems.Problem, starter, code map[string]string) bool {
+func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *problems.Problem, sessionID *uuid.UUID, code map[string]string) bool {
 	if prob.SampleTestFilename == nil || prob.SampleTestContent == nil || *prob.SampleTestContent == "" {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := h.Sandbox.RunPytest(ctx, grader.SandboxInput{
-		StarterFiles:       starter,
-		CandidateFiles:     code,
-		HiddenTestFilename: *prob.SampleTestFilename,
-		HiddenTestContent:  *prob.SampleTestContent,
-		TimeoutSec:         15,
+	var id uuid.UUID
+	if sessionID != nil {
+		id = *sessionID
+	}
+	res, _, err := h.Tests.Run(ctx, id, "candidate", testrun.Request{
+		Files: code, Target: *prob.SampleTestFilename, Sample: *prob.SampleTestContent, TimeoutSec: 15,
 	})
 	if err != nil {
 		log.Printf("[submit] sample test sandbox: %v", err)
@@ -198,13 +198,19 @@ func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *
 			"Couldn't run the sample test. Please try again.", map[string]any{"stage": "sample_test"})
 		return false
 	}
-	if res != nil && res.PassCount < res.Total {
+	if res.Status == "error" {
+		httpx.ErrorWith(w, http.StatusUnprocessableEntity, "sample_test_error", "Sample tests could not complete. Check the test output.", map[string]any{
+			"stage": "sample_test", "reason": res.ErrorCode, "stdout": res.Stdout, "stderr": res.Stderr,
+		})
+		return false
+	}
+	if res.Status != "passed" {
 		httpx.ErrorWith(w, http.StatusUnprocessableEntity, "sample_test_failed",
 			"Fix the sample test before submitting.", map[string]any{
 				"stage":    "sample_test",
 				"filename": *prob.SampleTestFilename,
-				"passed":   res.PassCount,
-				"total":    res.Total,
+				"passed":   res.Passed,
+				"total":    len(res.Cases),
 				"stdout":   res.Stdout,
 				"stderr":   res.Stderr,
 				"advice":   "fix the sample test before submitting",

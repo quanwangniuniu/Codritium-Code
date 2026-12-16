@@ -12,10 +12,12 @@ import (
 	"codritium/backend/internal/events"
 	"codritium/backend/internal/llm"
 	"codritium/backend/internal/platform/httpx"
+	"codritium/backend/internal/testrun"
 )
 
 // Handler serves the agent API.
 type Handler struct {
+	Tests     testrun.Service
 	Pool      *pgxpool.Pool
 	Registry  *llm.AgentRegistry // nil when the chat engine is disabled
 	Jailbreak *llm.ChatJailbreakClassifier
@@ -26,6 +28,7 @@ type Handler struct {
 }
 
 func (h Handler) Routes(rt *httpx.Router) {
+	rt.Handle("POST /api/sessions/{id}/tests/run", h.runTests)
 	rt.Handle("POST /api/agent/chat", h.chat)
 	rt.Handle("POST /api/decision", h.postDecision)
 	rt.Handle("POST /api/events", h.postEvent)

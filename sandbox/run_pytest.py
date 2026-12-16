@@ -33,16 +33,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import shlex
 import sys
 import time
-
-try:
-    from e2b import Sandbox
-    from e2b.sandbox.commands.command_handle import CommandExitException
-except ImportError as ie:
-    print(json.dumps({"status": "error", "error": f"e2b package import failed: {ie}"}))
-    sys.exit(1)
-
 
 def parse_pytest_output(stdout: str) -> tuple[list[dict], int, int]:
     """Pull individual test outcomes out of pytest's '-v' report."""
@@ -50,10 +43,10 @@ def parse_pytest_output(stdout: str) -> tuple[list[dict], int, int]:
     pass_count = 0
     fail_count = 0
     # Lines like: tests/test_answer.py::test_basic PASSED [10%]
-    line_re = re.compile(r"^(\S+::\S+)\s+(PASSED|FAILED|ERROR|SKIPPED)", re.M)
+    line_re = re.compile(r"^(\S+::.+?)[ \t]+(PASSED|FAILED|ERROR|SKIPPED)\b", re.M)
     for m in line_re.finditer(stdout):
         name, outcome = m.group(1), m.group(2).lower()
-        if outcome in ("passed",):
+        if outcome == "passed":
             pass_count += 1
         elif outcome in ("failed", "error"):
             fail_count += 1
@@ -61,7 +54,34 @@ def parse_pytest_output(stdout: str) -> tuple[list[dict], int, int]:
     return test_results, pass_count, fail_count
 
 
+def build_report(run_stdout: str, run_stderr: str, run_exit: int, elapsed: float, *, visible: bool) -> dict:
+    """Keep the legacy grading excerpt separate from candidate-visible output."""
+    test_results, pass_count, fail_count = parse_pytest_output(run_stdout)
+    total = pass_count + fail_count
+
+    return {
+        "status": "ok",
+        "test_results": test_results,
+        "pass_count": pass_count,
+        "fail_count": fail_count,
+        "total": total,
+        "exit_code": run_exit,
+        "collection_error": bool(re.search(r"^_+ ERROR collecting ", run_stdout, re.M)),
+        "stdout": run_stdout if visible else run_stdout[-4000:],
+        "stderr": run_stderr if visible else run_stderr[-2000:],
+        "duration_sec": round(elapsed, 2),
+    }
+
+
 def main() -> int:
+    try:
+        from e2b import Sandbox
+        from e2b.sandbox.commands.command_handle import CommandExitException
+    except ImportError as ie:
+        print(json.dumps({"status": "error", "error": f"e2b package import failed: {ie}"}))
+        sys.exit(1)
+
+
     if len(sys.argv) > 1:
         with open(sys.argv[1], "r", encoding="utf-8") as f:
             payload = json.load(f)
@@ -122,7 +142,7 @@ def main() -> int:
         run_exit = 0
         try:
             run = sbx.commands.run(
-                f"cd {workdir} && python -m pytest {hidden_test_filename} -v --tb=short --no-header",
+                f"cd {workdir} && python -m pytest -v --tb=short --no-header --color=no -- {shlex.quote(hidden_test_filename)}",
                 timeout=timeout_sec,
             )
             run_stdout = run.stdout
@@ -133,24 +153,13 @@ def main() -> int:
             run_stderr = getattr(ce, "stderr", "") or ""
             run_exit = getattr(ce, "exit_code", 1)
 
-        test_results, pass_count, fail_count = parse_pytest_output(run_stdout)
-        total = pass_count + fail_count
-
-        result = {
-            "status": "ok",
-            "test_results": test_results,
-            "pass_count": pass_count,
-            "fail_count": fail_count,
-            "total": total,
-            "exit_code": run_exit,
-            "stdout": run_stdout[-4000:],
-            "stderr": run_stderr[-2000:],
-            "duration_sec": round(time.time() - started, 2),
-        }
+        result = build_report(run_stdout, run_stderr, run_exit, time.time() - started,
+                              visible=payload.get("visible", False))
         print(json.dumps(result))
         return 0
     except Exception as e:
-        print(json.dumps({"status": "error", "error": f"run: {e}"}))
+        print(json.dumps({"status": "error", "error": f"run: {e}",
+                          "timed_out": isinstance(e, TimeoutError)}))
         return 1
     finally:
         try:

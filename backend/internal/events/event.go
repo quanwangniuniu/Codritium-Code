@@ -176,13 +176,27 @@ func (e PlanModeExited) Payload() any { return e }
 
 // ─── 5. Verification (2 kinds, Verification core) ───────────────────────
 
+type TestCase struct {
+	Name    string `json:"name"`
+	Status  string `json:"status"`
+	Message string `json:"message,omitempty"`
+}
+
 type TestExecuted struct {
-	Trigger          string   `json:"trigger"` // candidate | agent
-	Command          string   `json:"command"`
-	Passed           int      `json:"passed"`
-	Failed           int      `json:"failed"`
-	VisibleTestNames []string `json:"visible_test_names,omitempty"`
-	DurationMs       int64    `json:"duration_ms,omitempty"`
+	Status           string     `json:"status"`
+	Errors           int        `json:"errors"`
+	Cases            []TestCase `json:"cases"`
+	Stdout           string     `json:"stdout"`
+	Stderr           string     `json:"stderr"`
+	ExitCode         *int       `json:"exit_code"`
+	ErrorCode        string     `json:"error_code,omitempty"`
+	TimedOut         bool       `json:"timed_out"`
+	Trigger          string     `json:"trigger"` // candidate | agent
+	Command          string     `json:"command"`
+	Passed           int        `json:"passed"`
+	Failed           int        `json:"failed"`
+	VisibleTestNames []string   `json:"visible_test_names,omitempty"`
+	DurationMs       int64      `json:"duration_ms"`
 }
 
 func (TestExecuted) Kind() string   { return "test_executed" }

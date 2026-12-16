@@ -2,60 +2,30 @@ package agent
 
 import (
 	"context"
-	"fmt"
 	"log"
 
 	"github.com/google/uuid"
 
 	"codritium/backend/internal/events"
-	"codritium/backend/internal/grader"
 	"codritium/backend/internal/llm"
 	"codritium/backend/internal/problems"
+	"codritium/backend/internal/testrun"
 )
 
-// graderSandboxRunner adapts grader.RunPytest to llm.SandboxRunner so the
-// candidate-facing RunTests tool reuses the same E2B path the post-submission
-// grader uses. Hidden test content is left empty — the candidate runs tests
-// they wrote themselves, and those tests are part of `files`. The sandbox
-// wrapper drops `files` into the workspace then invokes pytest against
-// `testFile` directly.
-type graderSandboxRunner struct{ sandbox grader.Sandbox }
-
-func (g graderSandboxRunner) RunPytest(ctx context.Context, files map[string]string, testFile string) (llm.SandboxResult, error) {
-	out, err := g.sandbox.RunPytest(ctx, grader.SandboxInput{
-		CandidateFiles:     files,
-		HiddenTestFilename: testFile,
-		TimeoutSec:         60,
-	})
-	if err != nil {
-		return llm.SandboxResult{}, err
-	}
-	if out == nil {
-		return llm.SandboxResult{}, fmt.Errorf("sandbox returned nil result for %s", testFile)
-	}
-	names := make([]string, 0, len(out.TestResults))
-	for _, t := range out.TestResults {
-		names = append(names, t.Name)
-	}
-	return llm.SandboxResult{
-		Passed:           out.PassCount,
-		Failed:           out.FailCount,
-		VisibleTestNames: names,
-		DurationMs:       int64(out.DurationSec * 1000),
-		Stdout:           out.Stdout,
-	}, nil
+type sessionRunner struct {
+	tests testrun.Service
+	id    uuid.UUID
 }
 
-// buildAgentFactory returns the closure the AgentRegistry uses to
-// construct a fresh Agent the first time a candidate hits agent chat on
-// a session. Loads the challenge's README / starter files / hidden
-// test file path from the problems table; wires the engine-neutral
-// stream client + DecisionWaiter + events store; locks the visible
-// test path via DenyRule.
+func (g sessionRunner) RunPytest(ctx context.Context, files map[string]string, testFile string) (llm.SandboxResult, error) {
+	report, _, err := g.tests.Run(ctx, g.id, "agent", testrun.Request{Files: files, Target: testFile, TimeoutSec: 60})
+	return report, err
+}
+
 // NewFactory builds the AgentRegistry factory: a fresh Agent per session,
 // with the problem's starter files as its workspace and the hidden test
 // protected by deny rules.
-func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, sandbox grader.Sandbox, tools llm.Registry) llm.AgentFactory {
+func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, tests testrun.Service, tools llm.Registry) llm.AgentFactory {
 	return func(ctx context.Context, sessionID uuid.UUID, slug string) (*llm.Agent, error) {
 		prob, err := problemStore.Get(ctx, slug)
 		if err != nil {
@@ -81,7 +51,7 @@ func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *
 			Waiter:       waiter,
 			Tools:        tools,
 			Workspace:    &llm.Workspace{Files: files},
-			Sandbox:      graderSandboxRunner{sandbox: sandbox},
+			Sandbox:      sessionRunner{tests: tests, id: sessionID},
 			TmpFS:        tmpFS,
 			SystemPrompt: systemPrompt,
 			Deny: []llm.DenyRule{
