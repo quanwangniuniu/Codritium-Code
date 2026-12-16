@@ -37,21 +37,26 @@ import shlex
 import sys
 import time
 
+
 def parse_pytest_output(stdout: str) -> tuple[list[dict], int, int]:
     """Pull individual test outcomes out of pytest's '-v' report."""
-    test_results = []
-    pass_count = 0
-    fail_count = 0
-    # Lines like: tests/test_answer.py::test_basic PASSED [10%]
-    line_re = re.compile(r"^(\S+::.+?)[ \t]+(PASSED|FAILED|ERROR|SKIPPED)\b", re.M)
-    for m in line_re.finditer(stdout):
-        name, outcome = m.group(1), m.group(2).lower()
-        if outcome == "passed":
-            pass_count += 1
-        elif outcome in ("failed", "error"):
-            fail_count += 1
-        test_results.append({"name": name, "outcome": outcome})
-    return test_results, pass_count, fail_count
+    # Match the final status, including when a parameter ID contains status words.
+    line_re = re.compile(
+        r"^(.+?::.+)[ \t]+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)"
+        r"(?:[ \t]+\(.*\))?[ \t]*(?:\[ *\d+%\])?[ \t]*$",
+        re.M,
+    )
+    outcomes = {}
+    priority = {"skipped": 0, "passed": 1, "failed": 2, "error": 3}
+    for name, label in line_re.findall(stdout):
+        status = {"XFAIL": "skipped", "XPASS": "passed"}.get(label, label.lower())
+        # A teardown error can follow the call result for the same node.
+        if name not in outcomes or priority[status] > priority[outcomes[name]]:
+            outcomes[name] = status
+    cases = [{"name": name, "outcome": status} for name, status in outcomes.items()]
+    passed = sum(status == "passed" for status in outcomes.values())
+    failed = sum(status in ("failed", "error") for status in outcomes.values())
+    return cases, passed, failed
 
 
 def build_report(run_stdout: str, run_stderr: str, run_exit: int, elapsed: float, *, visible: bool) -> dict:
@@ -80,7 +85,6 @@ def main() -> int:
     except ImportError as ie:
         print(json.dumps({"status": "error", "error": f"e2b package import failed: {ie}"}))
         sys.exit(1)
-
 
     if len(sys.argv) > 1:
         with open(sys.argv[1], "r", encoding="utf-8") as f:
@@ -152,6 +156,17 @@ def main() -> int:
             run_stdout = getattr(ce, "stdout", "") or ""
             run_stderr = getattr(ce, "stderr", "") or ""
             run_exit = getattr(ce, "exit_code", 1)
+
+        except Exception as exc:
+            # Only forward the test command streams, never SDK or install diagnostics.
+            print(json.dumps({
+                "status": "error", "error": "test command failed",
+                "timed_out": isinstance(exc, TimeoutError),
+                "test_output": True,
+                "stdout": getattr(exc, "stdout", "") or "",
+                "stderr": getattr(exc, "stderr", "") or "",
+            }))
+            return 1
 
         result = build_report(run_stdout, run_stderr, run_exit, time.time() - started,
                               visible=payload.get("visible", False))

@@ -97,18 +97,21 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	// agent, so only the owner may attach it.
 	var sessionID *uuid.UUID
 	if req.SessionID != "" {
-		if id, err := uuid.Parse(req.SessionID); err == nil {
-			owned, err := h.Sessions.SessionOwnedBy(ctx, id, u)
-			if err != nil {
-				httpx.Internal(w, r, err)
-				return
-			}
-			if !owned {
-				httpx.NotFound(w, "Session not found.")
-				return
-			}
-			sessionID = &id
+		id, err := uuid.Parse(req.SessionID)
+		if err != nil || id == uuid.Nil {
+			httpx.BadRequest(w, "invalid_session", "Invalid session.")
+			return
 		}
+		session, err := h.Sessions.GetOwned(ctx, id, u)
+		if errors.Is(err, sessions.ErrNotFound) || (err == nil && session.ChallengeSlug != req.ProblemSlug) {
+			httpx.NotFound(w, "Session not found.")
+			return
+		}
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		sessionID = &id
 	}
 
 	prob, err := h.Problems.Get(ctx, req.ProblemSlug)
@@ -127,11 +130,12 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	starter := prob.Starter.Variant(req.Variant)
 
-	if !h.passesSampleTest(w, r, prob, sessionID, req.CodeFiles) {
+	draft := Draft{UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID}
+	if !h.passesSampleTest(w, r, prob, &draft) {
 		return
 	}
+	sessionID = draft.SessionID
 
-	draft := Draft{UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID}
 	// Reuse the pending submission created during chat when given;
 	// otherwise insert a new one.
 	submissionID, parseErr := uuid.Parse(req.SubmissionID)
@@ -179,18 +183,25 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 // passesSampleTest runs the problem's visible sample test. On failure it
 // writes a 422 with the diagnostic so the candidate can fix it without
 // spending a grader run.
-func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *problems.Problem, sessionID *uuid.UUID, code map[string]string) bool {
+func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *problems.Problem, draft *Draft) bool {
 	if prob.SampleTestFilename == nil || prob.SampleTestContent == nil || *prob.SampleTestContent == "" {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	var id uuid.UUID
-	if sessionID != nil {
-		id = *sessionID
+	// Standalone submissions need an event stream for their visible check.
+	if draft.SessionID == nil {
+		id, _, err := h.Sessions.Create(ctx, draft.UserID, prob.Slug, prob.Difficulty)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return false
+		}
+		draft.SessionID = &id
 	}
-	res, _, err := h.Tests.Run(ctx, id, "candidate", testrun.Request{
-		Files: code, Target: *prob.SampleTestFilename, Sample: *prob.SampleTestContent, TimeoutSec: 15,
+	res, _, err := h.Tests.Run(ctx, *draft.SessionID, "candidate", testrun.Request{
+		PreSubmit: true,
+		Files:     draft.Code,
+		Target:    *prob.SampleTestFilename, Sample: *prob.SampleTestContent, TimeoutSec: 15,
 	})
 	if err != nil {
 		log.Printf("[submit] sample test sandbox: %v", err)

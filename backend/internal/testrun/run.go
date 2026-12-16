@@ -18,6 +18,7 @@ import (
 var ErrPath = errors.New("invalid workspace path")
 
 type Request struct {
+	PreSubmit  bool
 	Files      map[string]string
 	Target     string // empty selects the workspace suite
 	Sample     string // server-provided visible sample, if configured
@@ -46,6 +47,9 @@ func (p Pytest) Execute(ctx context.Context, req Request) events.TestExecuted {
 	r := events.TestExecuted{Command: "pytest " + target, Cases: []events.TestCase{}, Status: "error"}
 	if err != nil || out == nil || out.Status == "error" {
 		r.ErrorCode = "sandbox_error"
+		if out != nil && out.TestOutput {
+			r.Stdout, r.Stderr = out.Stdout, out.Stderr
+		}
 		if ctx.Err() == context.DeadlineExceeded || (out != nil && out.TimedOut) {
 			r.ErrorCode = "timeout"
 			r.TimedOut = true
@@ -100,6 +104,9 @@ type Service struct {
 }
 
 func (s Service) Run(ctx context.Context, id uuid.UUID, trigger string, req Request) (events.TestExecuted, events.Envelope, error) {
+	if id == uuid.Nil {
+		return events.TestExecuted{}, events.Envelope{}, errors.New("test run requires a session")
+	}
 	for name := range req.Files {
 		if !validPath(name) {
 			return events.TestExecuted{}, events.Envelope{}, ErrPath
@@ -112,10 +119,7 @@ func (s Service) Run(ctx context.Context, id uuid.UUID, trigger string, req Requ
 	result := s.Executor.Execute(ctx, req)
 	result.Trigger = trigger
 	result.DurationMs = time.Since(start).Milliseconds()
-	// Submissions without an attached session have no event stream.
-	if id == uuid.Nil {
-		return result, events.Envelope{}, nil
-	}
+	result.PreSubmit = req.PreSubmit
 	// A disconnected HTTP client must not erase a completed run.
 	save, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()

@@ -20,3 +20,20 @@ class ReportTests(unittest.TestCase):
         self.assertTrue(report["collection_error"])
         self.assertEqual(report["test_results"], [])
         self.assertEqual(report["exit_code"], 2)
+
+    def test_teardown_error_replaces_call(self):
+        output = "test_a.py::test_one PASSED [100%]\ntest_a.py::test_one ERROR [100%]"
+        report = build_report(output, "", 1, 0, visible=True)
+        self.assertEqual(report["test_results"], [{"name": "test_a.py::test_one", "outcome": "error"}])
+        self.assertEqual(report["total"], 1)
+        self.assertEqual(report["pass_count"], 0)
+
+    def test_status_inside_parameter(self):
+        name = "test_a.py::test_one[hello PASSED world]"
+        report = build_report(name + " FAILED [100%]", "", 1, 0, visible=True)
+        self.assertEqual(report["test_results"], [{"name": name, "outcome": "failed"}])
+
+    def test_expected_failures(self):
+        output = "test_a.py::a XFAIL (known) [ 50%]\ntest_a.py::b XPASS [100%]"
+        report = build_report(output, "", 0, 0, visible=True)
+        self.assertEqual([c["outcome"] for c in report["test_results"]], ["skipped", "passed"])

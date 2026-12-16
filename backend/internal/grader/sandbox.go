@@ -27,6 +27,7 @@ type TestResult struct {
 }
 
 type SandboxOutput struct {
+	TestOutput      bool         `json:"test_output,omitempty"`
 	CollectionError bool         `json:"collection_error,omitempty"`
 	TimedOut        bool         `json:"timed_out,omitempty"`
 	Status          string       `json:"status"`

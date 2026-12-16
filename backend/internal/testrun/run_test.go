@@ -55,3 +55,19 @@ func TestSandboxUnavailable(t *testing.T) {
 		t.Fatalf("%+v", r)
 	}
 }
+
+func TestPartialTestOutputOnTimeout(t *testing.T) {
+	for _, visible := range []bool{true, false} {
+		out := &grader.SandboxOutput{Status: "error", TestOutput: visible, Stdout: "partial", Stderr: "warning", TimedOut: true, Error: "private"}
+		r := (Pytest{Sandbox: sandboxStub{out: out, err: errors.New("internal")}}).Execute(t.Context(), Request{})
+		if r.ErrorCode != "timeout" || !r.TimedOut || r.Status != "error" {
+			t.Fatal(r)
+		}
+		if visible && (r.Stdout != "partial" || r.Stderr != "warning") {
+			t.Fatal("lost partial test streams")
+		}
+		if !visible && (r.Stdout != "" || r.Stderr != "") {
+			t.Fatal("leaked setup streams")
+		}
+	}
+}

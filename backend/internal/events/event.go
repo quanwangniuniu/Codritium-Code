@@ -183,6 +183,7 @@ type TestCase struct {
 }
 
 type TestExecuted struct {
+	PreSubmit        bool       `json:"pre_submit,omitempty"`
 	Status           string     `json:"status"`
 	Errors           int        `json:"errors"`
 	Cases            []TestCase `json:"cases"`
