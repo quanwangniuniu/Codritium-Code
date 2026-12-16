@@ -23,6 +23,7 @@ interface SessionEventsOptions {
   fileContents: Record<string, string>;
   setSession: SetSessionFn;
   onProposal: (patch: PendingPatch) => void;
+  onTestExecuted: (env: StreamEnvelope) => void;
   onDecided: (toolUseId: string) => void;
 }
 
@@ -35,6 +36,7 @@ export function useSessionEvents({
   setSession,
   onProposal,
   onDecided,
+  onTestExecuted,
 }: SessionEventsOptions) {
   const [busy, setBusy] = useState(false);
   const [streamingAssistantId, setStreamingAssistantId] = useState<
@@ -62,6 +64,9 @@ export function useSessionEvents({
           }));
           break;
         }
+        case "test_executed":
+          onTestExecuted(env);
+          break;
         case "tool_result": {
           const toolUseId = String(env.payload.tool_use_id ?? "");
           const durationValue = env.payload.duration_ms;
@@ -114,7 +119,7 @@ export function useSessionEvents({
         }
       }
     },
-    [fileContents, streamingAssistantId, setSession, onProposal, onDecided],
+    [fileContents, streamingAssistantId, setSession, onProposal, onDecided, onTestExecuted],
   );
 
   const onTextDelta = useCallback(

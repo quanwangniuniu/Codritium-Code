@@ -39,6 +39,7 @@ export type ProblemDetail = ProblemListItem & {
   variant: "as-is" | "stripped";
   strip_variant: "as-is-only" | "both" | "stripped-only";
   starter_files: Record<string, string>;
+  suggested_test_file?: string;
   sample_test_filename?: string;
   sample_test_content?: string;
 };

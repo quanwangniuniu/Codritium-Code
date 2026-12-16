@@ -12,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"codritium/backend/internal/events"
 )
 
 // Tool is the engine-neutral contract for one agent tool. The main loop
@@ -81,13 +83,7 @@ type SandboxRunner interface {
 	RunPytest(ctx context.Context, files map[string]string, testFile string) (SandboxResult, error)
 }
 
-type SandboxResult struct {
-	Passed           int      `json:"passed"`
-	Failed           int      `json:"failed"`
-	VisibleTestNames []string `json:"visible_test_names"`
-	DurationMs       int64    `json:"duration_ms"`
-	Stdout           string   `json:"stdout,omitempty"`
-}
+type SandboxResult = events.TestExecuted
 
 // DenyRule blocks a tool / path combination for one challenge. Loaded from
 // the seed JSON; checked at the top of Execute. The canonical example is
@@ -415,7 +411,7 @@ func (runTestsTool) Execute(ctx context.Context, input map[string]any, deps Tool
 		res.DurationMs = time.Since(start).Milliseconds()
 	}
 	out, _ := json.Marshal(res)
-	return string(out), false, nil
+	return string(out), res.Status == "error", nil
 }
 
 // ─── Grep ──────────────────────────────────────────────────────────────

@@ -158,6 +158,13 @@ func (h Handler) get(w http.ResponseWriter, r *http.Request) {
 	if p.SampleTestFilename != nil && p.SampleTestContent != nil {
 		resp["sample_test_filename"] = *p.SampleTestFilename
 		resp["sample_test_content"] = *p.SampleTestContent
+	} else {
+		// The current executor discovers workspace tests. Keep its naming convention out of the IDE.
+		name := "test_workspace.py"
+		if name == p.HiddenTestFile {
+			name = "test_candidate.py"
+		}
+		resp["suggested_test_file"] = name
 	}
 	httpx.JSON(w, http.StatusOK, resp)
 }
