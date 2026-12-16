@@ -29,6 +29,7 @@ func TestVisibleResults(t *testing.T) {
 	}{
 		{"passes", []string{"passed"}, 0, false, "passed", "", 1, 0, 0},
 		{"fails", []string{"passed", "failed"}, 1, false, "failed", "", 1, 1, 0},
+		{"pass and fixture error with live output", []string{"passed", "error"}, 1, false, "error", "case_error", 1, 0, 1},
 		{"case error", []string{"error", "failed"}, 1, false, "error", "case_error", 0, 1, 1},
 		{"syntax", nil, 2, true, "error", "collection_error", 0, 0, 0},
 		{"partial collection", []string{"passed"}, 1, true, "error", "collection_error", 1, 0, 0},

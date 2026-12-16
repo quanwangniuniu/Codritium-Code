@@ -18,7 +18,7 @@ Input JSON (stdin or first argv):
 Output JSON (stdout):
     {
       "status": "ok" | "error",
-      "test_results": [{"name": "...", "outcome": "passed|failed", "message": "..."}],
+      "test_results": [{"name": "...", "outcome": "passed|failed|error|skipped", "message": "..."}],
       "pass_count": int,
       "fail_count": int,
       "total": int,
@@ -32,36 +32,24 @@ from __future__ import annotations
 
 import json
 import os
-import re
+from pathlib import Path
 import shlex
 import sys
 import time
 
 
-def parse_pytest_output(stdout: str) -> tuple[list[dict], int, int]:
-    """Pull individual test outcomes out of pytest's '-v' report."""
-    # Match the final status, including when a parameter ID contains status words.
-    line_re = re.compile(
-        r"^(.+?::.+)[ \t]+(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS)"
-        r"(?:[ \t]+\(.*\))?[ \t]*(?:\[ *\d+%\])?[ \t]*$",
-        re.M,
-    )
-    outcomes = {}
-    priority = {"skipped": 0, "passed": 1, "failed": 2, "error": 3}
-    for name, label in line_re.findall(stdout):
-        status = {"XFAIL": "skipped", "XPASS": "passed"}.get(label, label.lower())
-        # A teardown error can follow the call result for the same node.
-        if name not in outcomes or priority[status] > priority[outcomes[name]]:
-            outcomes[name] = status
-    cases = [{"name": name, "outcome": status} for name, status in outcomes.items()]
-    passed = sum(status == "passed" for status in outcomes.values())
-    failed = sum(status in ("failed", "error") for status in outcomes.values())
-    return cases, passed, failed
-
-
-def build_report(run_stdout: str, run_stderr: str, run_exit: int, elapsed: float, *, visible: bool) -> dict:
-    """Keep the legacy grading excerpt separate from candidate-visible output."""
-    test_results, pass_count, fail_count = parse_pytest_output(run_stdout)
+def build_report(raw: str, run_stdout: str, run_stderr: str, run_exit: int,
+                 elapsed: float, *, visible: bool) -> dict:
+    """Only the structured report determines outcomes. Keep grading excerpts bounded."""
+    report = json.loads(raw)
+    outcomes = report["cases"]
+    if not isinstance(outcomes, dict) or not isinstance(report["collection_error"], bool):
+        raise ValueError("invalid pytest report")
+    if any(status not in ("passed", "failed", "error", "skipped") for status in outcomes.values()):
+        raise ValueError("invalid test outcome")
+    test_results = [{"name": name, "outcome": status} for name, status in outcomes.items()]
+    pass_count = sum(status == "passed" for status in outcomes.values())
+    fail_count = sum(status in ("failed", "error") for status in outcomes.values())
     total = pass_count + fail_count
 
     return {
@@ -71,7 +59,7 @@ def build_report(run_stdout: str, run_stderr: str, run_exit: int, elapsed: float
         "fail_count": fail_count,
         "total": total,
         "exit_code": run_exit,
-        "collection_error": bool(re.search(r"^_+ ERROR collecting ", run_stdout, re.M)),
+        "collection_error": report["collection_error"],
         "stdout": run_stdout if visible else run_stdout[-4000:],
         "stderr": run_stderr if visible else run_stderr[-2000:],
         "duration_sec": round(elapsed, 2),
@@ -138,7 +126,10 @@ def main() -> int:
         if hidden_test_content:
             sbx.files.write(f"{workdir}/{hidden_test_filename}", hidden_test_content)
 
-        # Run pytest verbose with JUnit-style line markers we can parse.
+        # Each invocation gets a fresh sandbox. Keep the runner and report outside discovery.
+        runner = "/tmp/codritium_pytest.py"
+        report_path = "/tmp/codritium_results.json"
+        sbx.files.write(runner, Path(__file__).with_name("pytest_runner.py").read_text(encoding="utf-8"))
         # pytest exits non-zero when any test fails, which e2b SDK raises as
         # CommandExitException. We want the structured output regardless.
         run_stdout = ""
@@ -146,7 +137,7 @@ def main() -> int:
         run_exit = 0
         try:
             run = sbx.commands.run(
-                f"cd {workdir} && python -m pytest -v --tb=short --no-header --color=no -- {shlex.quote(hidden_test_filename)}",
+                f"cd {workdir} && PYTHONPATH=. python {runner} {report_path} {shlex.quote(hidden_test_filename)}",
                 timeout=timeout_sec,
             )
             run_stdout = run.stdout
@@ -168,8 +159,18 @@ def main() -> int:
             }))
             return 1
 
-        result = build_report(run_stdout, run_stderr, run_exit, time.time() - started,
-                              visible=payload.get("visible", False))
+        try:
+            result = build_report(
+                sbx.files.read(report_path), run_stdout, run_stderr, run_exit,
+                time.time() - started, visible=payload.get("visible", False),
+            )
+        except Exception:
+            # Missing or invalid reports must never become successful runs.
+            print(json.dumps({
+                "status": "error", "error": "pytest report unavailable",
+                "test_output": True, "stdout": run_stdout, "stderr": run_stderr,
+            }))
+            return 1
         print(json.dumps(result))
         return 0
     except Exception as e:
