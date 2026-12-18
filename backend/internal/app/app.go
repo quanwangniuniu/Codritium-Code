@@ -31,7 +31,6 @@ import (
 	"codritium/backend/internal/notifications"
 	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/problems"
-	"codritium/backend/internal/problems/seed"
 	"codritium/backend/internal/profile"
 	"codritium/backend/internal/replay"
 	"codritium/backend/internal/sessions"
@@ -78,8 +77,16 @@ func (a *App) build(ctx context.Context) error {
 	if err := migrate.Run(ctx, pool, cfg.Paths.Migrations, cfg.Paths.Seed); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
-	if err := seed.FromDir(ctx, pool, cfg.Paths.ProblemsSeed); err != nil {
-		return fmt.Errorf("seed problems: %w", err)
+	// The database is the only source of problems (COD-21): startup never
+	// reads seed/problems/*.json, cmd/import-problems loads it. A database
+	// that has not been imported still starts, but its problems cannot open.
+	total, incomplete, err := problems.Store{Pool: pool}.ImportStatus(ctx)
+	if err != nil {
+		return fmt.Errorf("check problem catalog: %w", err)
+	}
+	if total == 0 || incomplete > 0 {
+		log.Printf("WARNING: problem catalog not imported (%d problems, %d without files or hidden test); "+
+			`run once: cd backend && go run ./cmd/import-problems`, total, incomplete)
 	}
 
 	// Provider clients. genai.Client has no Close; it lives for the process.
