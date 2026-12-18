@@ -29,6 +29,34 @@ func NewAgentRegistry(factory AgentFactory) *AgentRegistry {
 	}
 }
 
+// Get returns the cached Agent for sessionID without creating one. A
+// session with no Agent has nothing the backend changed on its own.
+func (r *AgentRegistry) Get(sessionID uuid.UUID) (*Agent, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	a, ok := r.agents[sessionID]
+	return a, ok
+}
+
+// SealForSubmit runs the submit-time sync check on the session's
+// workspace and, when the files are in sync, seals it (see
+// Workspace.SealIfInSync). A session with no Agent has no backend changes
+// to lose and reports Sealed.
+func (r *AgentRegistry) SealForSubmit(sessionID uuid.UUID, files, baseHashes map[string]string) SyncResult {
+	a, ok := r.Get(sessionID)
+	if !ok || a.Workspace == nil {
+		return SyncResult{Sealed: true}
+	}
+	return a.Workspace.SealIfInSync(files, baseHashes)
+}
+
+// Unseal reopens the session's workspace after a failed submission.
+func (r *AgentRegistry) Unseal(sessionID uuid.UUID) {
+	if a, ok := r.Get(sessionID); ok && a.Workspace != nil {
+		a.Workspace.Unseal()
+	}
+}
+
 // GetOrCreate returns the existing Agent for sessionID, or constructs a
 // fresh one via the factory and caches it.
 func (r *AgentRegistry) GetOrCreate(ctx context.Context, sessionID uuid.UUID, challengeSlug string) (*Agent, error) {

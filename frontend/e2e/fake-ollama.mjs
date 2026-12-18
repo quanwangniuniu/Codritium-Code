@@ -1,0 +1,110 @@
+// A scripted stand-in for Ollama's streaming /api/chat, so the E2E test
+// drives the real agent loop without a model. It answers from the latest
+// message:
+//   - a user message containing E2E_EDIT: two FileEdit calls, one changing
+//     excel_serial.py and one creating test_ai.py;
+//   - a user message containing E2E_READ: a FileRead of excel_serial.py;
+//   - a tool result: a short text reply that ends the turn.
+// Every tool result it receives is recorded; GET /__tool_results returns
+// them so the test can see what the backend workspace held, and
+// POST /__reset clears them at the start of a test.
+import http from "node:http";
+
+const EDIT_PATH = "excel_serial.py";
+const EDIT_OLD = "MIN_SERIAL = 1\n";
+const EDIT_NEW = "MIN_SERIAL = 1  # e2e: approved edit\n";
+const NEW_PATH = "test_ai.py";
+const NEW_CONTENT = "def test_ai_file():\n    assert True\n";
+
+const port = Number(process.env.FAKE_OLLAMA_PORT ?? 11435);
+const toolResults = [];
+
+function reply(messages) {
+  const last = messages[messages.length - 1];
+  if (last?.role === "tool") {
+    return { content: "Done." };
+  }
+  const text = [...messages].reverse().find((m) => m.role === "user")?.content ?? "";
+  if (text.includes("E2E_EDIT")) {
+    return {
+      content: "",
+      tool_calls: [
+        {
+          function: {
+            name: "FileEdit",
+            arguments: { path: EDIT_PATH, old_text: EDIT_OLD, new_text: EDIT_NEW },
+          },
+        },
+        {
+          function: {
+            name: "FileEdit",
+            arguments: { path: NEW_PATH, new_text: NEW_CONTENT },
+          },
+        },
+      ],
+    };
+  }
+  if (text.includes("E2E_READ")) {
+    return {
+      content: "",
+      tool_calls: [{ function: { name: "FileRead", arguments: { path: EDIT_PATH } } }],
+    };
+  }
+  return { content: "Okay." };
+}
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = "";
+    req.on("data", (c) => (data += c));
+    req.on("end", () => resolve(data));
+    req.on("error", reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  if (req.method === "GET" && req.url === "/") {
+    res.end("fake ollama");
+    return;
+  }
+  if (req.method === "GET" && req.url === "/__tool_results") {
+    res.setHeader("Content-Type", "application/json");
+    res.end(JSON.stringify(toolResults));
+    return;
+  }
+  if (req.method === "POST" && req.url === "/__reset") {
+    toolResults.length = 0;
+    res.end();
+    return;
+  }
+  if (req.method === "POST" && req.url === "/api/chat") {
+    const body = JSON.parse(await readBody(req));
+    const messages = body.messages ?? [];
+    const last = messages[messages.length - 1];
+    if (last?.role === "tool") {
+      // A turn can end with several tool messages; record each one.
+      for (let i = messages.length - 1; i >= 0 && messages[i].role === "tool"; i--) {
+        toolResults.push({ tool_name: messages[i].tool_name, content: messages[i].content });
+      }
+    }
+    const message = { role: "assistant", ...reply(messages) };
+    res.setHeader("Content-Type", "application/x-ndjson");
+    res.write(JSON.stringify({ message, done: false }) + "\n");
+    res.end(
+      JSON.stringify({
+        message: { role: "assistant", content: "" },
+        done: true,
+        done_reason: "stop",
+        prompt_eval_count: 1,
+        eval_count: 1,
+      }) + "\n",
+    );
+    return;
+  }
+  res.statusCode = 404;
+  res.end();
+});
+
+server.listen(port, () => {
+  console.log(`fake ollama listening on ${port}`);
+});
