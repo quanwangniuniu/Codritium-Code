@@ -1,5 +1,5 @@
 // Creates the E2E database named in DATABASE_URL if it does not exist yet.
-// The backend applies migrations and the problem seed when it starts.
+// Playwright runs cmd/import-problems next to apply migrations and load the catalog.
 import { spawnSync } from "node:child_process";
 
 const url = new URL(process.env.DATABASE_URL);

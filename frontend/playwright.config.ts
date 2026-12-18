@@ -70,9 +70,9 @@ export default defineConfig({
       reuseExistingServer: false,
     },
     {
-      // The backend migrates and seeds the database itself; it only has to
-      // exist.
-      command: "node e2e/create-db.mjs && cd ../backend && go run ./cmd/server",
+      // Import the catalog before starting the server, which only reads from the DB.
+      command:
+        "node e2e/create-db.mjs && cd ../backend && go run ./cmd/import-problems && go run ./cmd/server",
       url: `http://localhost:${BACKEND_PORT}/api/health`,
       env: backendEnv,
       timeout: 180_000,
