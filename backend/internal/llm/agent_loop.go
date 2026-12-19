@@ -9,18 +9,22 @@
 // the store. (decision_log.md D6: this keeps event ordering vs transcript
 // ordering totally ordered via the shared per-session seq counter.)
 //
-// The loop has three exits per turn: normal (model stops without further
-// tool_use), max_turns (iteration count exceeds Agent.MaxIterations), and
-// aborted (context cancel / stream error / decision timeout). Each exit
-// emits exactly one turn_completed event with the matching reason.
+// The loop has five exits per turn: normal (model stops without further
+// tool_use), max_turns (iteration count exceeds Agent.MaxIterations),
+// undecided (no decision on a proposal within Agent.DecisionTimeout),
+// stopped (the candidate pressed stop), and aborted (error, or the session
+// closed). Each exit emits exactly one turn_completed event with the matching
+// reason (see agent_turn_end.go).
 package llm
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -42,20 +46,21 @@ type Agent struct {
 	SystemPrompt    string
 	Deny            []DenyRule
 	VisibleTest     string
-	MaxIterations   int // safety guard; default 20 if zero
-	MaxSearchCalls  int // per-turn Glob/Grep guard; default 4 if zero
-	MaxFileReads    int // per-turn FileRead guard; default 12 if zero
-	MaxOutputTokens int // per-model-call output limit; default 1024 if zero
+	MaxIterations   int           // safety guard; default 20 if zero
+	MaxSearchCalls  int           // per-turn Glob/Grep guard; default 4 if zero
+	MaxFileReads    int           // per-turn FileRead guard; default 12 if zero
+	MaxOutputTokens int           // per-model-call output limit; default 1024 if zero
+	DecisionTimeout time.Duration // how long a proposal waits for the candidate; default 10m if zero
+	MaxQueuedTurns  int           // turns that may wait behind the running one; default 3 if zero
 	Context         *ContextManager
 
 	// running history (carried across turns within the session)
 	messages []Message
-	// turnMu serialises RunTurn: each chat message starts its own goroutine,
-	// and two turns must never interleave on messages or the workspace.
-	turnMu sync.Mutex
 
-	closeMu sync.Mutex
-	closed  chan struct{} // closed by Close; lazily created
+	turnsMu  sync.Mutex
+	turns    []*turn // accepted turns, oldest (the running one) first
+	reserved int     // places claimed by ReserveTurn and not used yet
+	closed   bool    // set by Close
 }
 
 // contextManager returns the session context manager, creating it lazily
@@ -67,31 +72,9 @@ func (a *Agent) contextManager() *ContextManager {
 	return a.Context
 }
 
-func (a *Agent) closedCh() chan struct{} {
-	a.closeMu.Lock()
-	defer a.closeMu.Unlock()
-	if a.closed == nil {
-		a.closed = make(chan struct{})
-	}
-	return a.closed
-}
-
-// Close cancels any in-flight RunTurn (including one blocked waiting on a
-// candidate decision). Safe to call more than once.
-func (a *Agent) Close() {
-	ch := a.closedCh()
-	a.closeMu.Lock()
-	defer a.closeMu.Unlock()
-	select {
-	case <-ch:
-	default:
-		close(ch)
-	}
-}
-
 // RunResult is what RunTurn returns to the caller after the turn ends.
 type RunResult struct {
-	Reason     string // "normal" | "max_turns" | "aborted"
+	Reason     string // "normal" | "max_turns" | "undecided" | "stopped" | "aborted"
 	Iterations int
 	Usage      events.TokenUsage
 }
@@ -110,10 +93,15 @@ var defaultActionRegistry = actionworkflow.NewDefaultRegistry()
 // RunTurn consumes one user message and runs the agent until either the
 // model stops asking for tools (normal exit) or a guard / failure trips
 // (max_turns / aborted). All events are written to the store; the caller
-// observes the session via events.Store.Subscribe.
+// observes the session via events.Store.Subscribe and Since.
 func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int, userMsg string) (RunResult, error) {
-	a.turnMu.Lock()
-	defer a.turnMu.Unlock()
+	return a.runTurn(a.admitTurn(ctx, turnIndex), sessionID, userMsg)
+}
+
+func (a *Agent) runTurn(t *turn, sessionID uuid.UUID, userMsg string) (RunResult, error) {
+	defer a.endTurn(t)
+	t.waitForPrevious()
+	ctx, turnIndex := t.ctx, t.index
 
 	maxIter := a.MaxIterations
 	if maxIter <= 0 {
@@ -134,16 +122,6 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int,
 	if maxOutputTokens <= 0 {
 		maxOutputTokens = defaultMaxOutputTokens
 	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		select {
-		case <-a.closedCh():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 
 	a.recordMessage(ctx, sessionID, Message{
 		Role:    "user",
@@ -246,7 +224,7 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int,
 		}
 
 		// 2) drain the stream into one assistant message + collected tool_uses
-		assistantMsg, pending, turnUsage, stopReason, drainErr := a.drainStream(ctx, sessionID, stream)
+		assistantMsg, pending, turnUsage, stopReason, drainErr := a.drainStream(ctx, sessionID, turnIndex, stream)
 		_ = stream.Close()
 		if drainErr != nil {
 			return a.completeAborted(ctx, sessionID, turnIndex, iter, usage, "drain: "+drainErr.Error())
@@ -262,6 +240,7 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int,
 			if a.Text != nil {
 				a.Text.Publish(
 					sessionID,
+					turnIndex,
 					"The local model repeatedly returned an empty response. Please retry.",
 				)
 			}
@@ -366,7 +345,11 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int,
 				repeatedAutoToolCalls = 0
 			}
 
-			if err := a.handleToolUse(ctx, sessionID, turnIndex, tu); err != nil {
+			err := a.handleToolUse(ctx, sessionID, turnIndex, tu)
+			if errors.Is(err, errDecisionTimeout) {
+				return a.completeUndecided(ctx, sessionID, turnIndex, iter, usage)
+			}
+			if err != nil {
 				return a.completeAborted(
 					ctx,
 					sessionID,
@@ -388,7 +371,7 @@ type pendingToolUse struct {
 	Input map[string]any
 }
 
-func (a *Agent) drainStream(ctx context.Context, sessionID uuid.UUID, r StreamReader) (Message, []pendingToolUse, events.TokenUsage, string, error) {
+func (a *Agent) drainStream(ctx context.Context, sessionID uuid.UUID, turnIndex int, r StreamReader) (Message, []pendingToolUse, events.TokenUsage, string, error) {
 	msg := Message{Role: "assistant"}
 	var (
 		usage      events.TokenUsage
@@ -409,7 +392,7 @@ func (a *Agent) drainStream(ctx context.Context, sessionID uuid.UUID, r StreamRe
 		case "text_delta":
 			textBuf.WriteString(chunk.Text)
 			if a.Text != nil {
-				a.Text.Publish(sessionID, chunk.Text)
+				a.Text.Publish(sessionID, turnIndex, chunk.Text)
 			}
 		case "tool_use_start":
 			pb := &pendingBuilder{name: chunk.ToolUseName}
@@ -471,27 +454,6 @@ func (a *Agent) toolSpecs() []ToolSpec {
 		out = append(out, t.Spec())
 	}
 	return out
-}
-
-func (a *Agent) completeNormal(ctx context.Context, sid uuid.UUID, turn, iter int, usage events.TokenUsage) (RunResult, error) {
-	_, _ = a.Events.Append(ctx, sid, events.TurnCompleted{
-		TurnIndex: turn, Iterations: iter, Usage: usage, Reason: "normal",
-	})
-	return RunResult{Reason: "normal", Iterations: iter, Usage: usage}, nil
-}
-
-func (a *Agent) completeMaxTurns(ctx context.Context, sid uuid.UUID, turn, iter int, usage events.TokenUsage) (RunResult, error) {
-	_, _ = a.Events.Append(ctx, sid, events.TurnCompleted{
-		TurnIndex: turn, Iterations: iter, Usage: usage, Reason: "max_turns",
-	})
-	return RunResult{Reason: "max_turns", Iterations: iter, Usage: usage}, nil
-}
-
-func (a *Agent) completeAborted(ctx context.Context, sid uuid.UUID, turn, iter int, usage events.TokenUsage, why string) (RunResult, error) {
-	_, _ = a.Events.Append(ctx, sid, events.TurnCompleted{
-		TurnIndex: turn, Iterations: iter, Usage: usage, Reason: "aborted:" + why,
-	})
-	return RunResult{Reason: "aborted", Iterations: iter, Usage: usage}, nil
 }
 
 func addUsage(a, b events.TokenUsage) events.TokenUsage {

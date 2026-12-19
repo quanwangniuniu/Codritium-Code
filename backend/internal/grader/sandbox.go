@@ -61,6 +61,8 @@ func (s Sandbox) RunPytest(ctx context.Context, input SandboxInput) (*SandboxOut
 	defer cancel()
 
 	cmd := exec.CommandContext(cctx, pythonBin, scriptPath)
+	// Once cancelled, do not wait for a child that still holds the output.
+	cmd.WaitDelay = 2 * time.Second
 	cmd.Stdin = strings.NewReader(string(body))
 	// Explicitly inherit env so the subprocess sees godotenv-loaded keys.
 	cmd.Env = os.Environ()

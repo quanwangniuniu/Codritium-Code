@@ -507,7 +507,12 @@ func (runCommandTool) Spec() ToolSpec {
 	}
 }
 
-const runCommandTimeout = 10 * time.Second
+const (
+	runCommandTimeout = 10 * time.Second
+	// cancelWaitDelay bounds the wait for a killed command's output, which a
+	// child it started may still hold open.
+	cancelWaitDelay = 2 * time.Second
+)
 
 func (runCommandTool) Execute(ctx context.Context, input map[string]any, deps ToolDeps) (string, bool, error) {
 	cmdStr, _ := input["command"].(string)
@@ -525,6 +530,8 @@ func (runCommandTool) Execute(ctx context.Context, input map[string]any, deps To
 	runCtx, cancel := context.WithTimeout(ctx, runCommandTimeout)
 	defer cancel()
 	cmd := exec.CommandContext(runCtx, "bash", "-c", cmdStr)
+	killWholeGroup(cmd)
+	cmd.WaitDelay = cancelWaitDelay
 	cmd.Dir = deps.TmpFS.Dir()
 	cmd.Env = []string{
 		"PATH=/usr/local/bin:/usr/bin:/bin",
@@ -540,6 +547,9 @@ func (runCommandTool) Execute(ctx context.Context, input map[string]any, deps To
 		"exit_code": exitCode,
 		"stdout":    string(out),
 		"timed_out": runCtx.Err() == context.DeadlineExceeded,
+	}
+	if ctx.Err() != nil {
+		result["cancelled"] = true
 	}
 	j, _ := json.Marshal(result)
 	isErr := exitCode != 0

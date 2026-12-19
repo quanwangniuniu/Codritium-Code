@@ -2,11 +2,19 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
-import { Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
+import {
+  Ban,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  Sparkles,
+  X,
+} from "lucide-react";
 import { t } from "@/shared/i18n";
 import { useLocale } from "@/shared/i18n/client";
-import { useComposer } from "../hooks/useComposer";
-import { ChatComposer } from "./ChatComposer";
+import type { Composer } from "../hooks/useComposer";
+import { ChatComposer, type TurnStop } from "./ChatComposer";
 import { PatchPreview } from "./PatchPreview";
 import type {
   ChatMessage,
@@ -21,35 +29,26 @@ function isPatch(m: ChatMessage): m is PatchMessage {
 
 export function ChatPanel({
   messages,
-  onSend,
+  composer,
   busy,
   onApply,
   onPatchResolved,
   patchDrafts,
-  availableFiles,
   banner,
-  sendDisabled,
+  stop,
 }: {
   messages: ChatMessage[];
-  onSend: (text: string) => void;
+  composer: Composer;
   busy: boolean;
   onApply?: (codeBlock: string) => void;
   onPatchResolved?: ResolveCallback;
   patchDrafts?: PatchDrafts;
-  availableFiles?: string[];
   // Shown above the composer (e.g. the sync conflict card).
   banner?: ReactNode;
-  // Keeps typed text but does not send it (e.g. while files are out of sync).
-  sendDisabled?: boolean;
+  stop?: TurnStop;
 }) {
   useLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const composer = useComposer({
-    busy,
-    onSend,
-    files: availableFiles,
-    disabled: sendDisabled,
-  });
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -153,6 +152,20 @@ export function ChatPanel({
               >
                 {m.role === "user" ? t("chat_role_you") : t("ai_role")}
                 {m.streaming && <span className="ml-1.5 text-ide-warn">…</span>}
+                {m.interrupted && (
+                  <span
+                    className={
+                      m.interrupted === "error"
+                        ? "ml-1.5 normal-case text-ide-bad"
+                        : "ml-1.5 normal-case"
+                    }
+                  >
+                    ·{" "}
+                    {m.interrupted === "error"
+                      ? t("chat_turn_failed")
+                      : t("chat_turn_stopped")}
+                  </span>
+                )}
               </div>
               <ReactMarkdown
                 components={{
@@ -233,6 +246,7 @@ export function ChatPanel({
         composer={composer}
         variant="agent"
         busy={busy}
+        stop={stop}
         placeholder={busy ? t("ai_thinking") : t("ask_ai")}
       />
     </aside>
@@ -252,15 +266,22 @@ function PatchTimelineEntry({
 
   if (message.resolved) {
     const isReject = message.resolved.kind === "reject";
+    const isExpired = message.resolved.kind === "expired";
+    const isCancelled = message.resolved.kind === "cancelled";
     const isAuto = message.pending.auto === true;
-    const Icon = isReject ? X : Check;
+    const isMuted = isAuto || isExpired || isCancelled;
+    const Icon = isReject ? X : isExpired ? Clock : isCancelled ? Ban : Check;
     const label = isAuto
       ? t("patch_label_auto")
-      : message.resolved.kind === "approve"
-        ? t("patch_label_approved")
-        : message.resolved.kind === "modify"
-          ? t("patch_label_modified")
-          : t("patch_label_rejected");
+      : isExpired
+        ? t("patch_label_expired")
+        : isCancelled
+          ? t("patch_label_cancelled")
+          : message.resolved.kind === "approve"
+            ? t("patch_label_approved")
+            : message.resolved.kind === "modify"
+              ? t("patch_label_modified")
+              : t("patch_label_rejected");
     return (
       <div className="mb-3.5 overflow-hidden rounded border border-ide-border bg-ide-side">
         <button
@@ -275,7 +296,7 @@ function PatchTimelineEntry({
             style={{
               color: isReject
                 ? "var(--bad)"
-                : isAuto
+                : isMuted
                   ? "var(--text-muted)"
                   : "var(--good)",
             }}
@@ -297,7 +318,7 @@ function PatchTimelineEntry({
             className={
               isReject
                 ? "text-ide-bad"
-                : isAuto
+                : isMuted
                   ? "text-ide-text-muted"
                   : "text-ide-good"
             }

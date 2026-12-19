@@ -1,28 +1,32 @@
-// Package events models the 14 structured event kinds the v0.8
+// Package events models the structured event kinds (KnownKinds) the v0.8
 // candidate-agent emits and persists for the grader to consume.
 //
 // Spec: PLAN/v0.8/design/events_payload_spec.md
 //
 // Each event type satisfies Event by providing a stable Kind() string (one of
-// the 14 well-known kinds the grader knows about) and a Payload() that is
+// the well-known kinds the grader knows about) and a Payload() that is
 // JSON-marshalled into session_events.payload (JSONB) without any framing
 // container. Adding a new kind requires updating both the design spec and the
 // grader contracts; do not invent kinds at the call site.
 package events
 
-import "github.com/google/uuid"
+import (
+	"strings"
+
+	"github.com/google/uuid"
+)
 
 // Event is the contract every emitted event satisfies.
 type Event interface {
-	// Kind returns one of the 14 well-known kind strings.
+	// Kind returns one of the well-known kind strings in KnownKinds.
 	Kind() string
 	// Payload returns the JSON-marshallable body that lands in
 	// session_events.payload. By convention it is the event struct itself.
 	Payload() any
 }
 
-// Envelope is what subscribers and persistence both see — the event after
-// the store has assigned its sequence number.
+// Envelope is an event after the store has assigned its sequence number.
+// Payload is the event struct from Append, and raw JSON when read back.
 type Envelope struct {
 	SessionID uuid.UUID `json:"session_id"`
 	Seq       int64     `json:"seq"`
@@ -31,7 +35,7 @@ type Envelope struct {
 	Payload   any       `json:"payload"`
 }
 
-// ─── 1. Session lifecycle (4 kinds) ─────────────────────────────────────
+// ─── 1. Session lifecycle (5 kinds) ─────────────────────────────────────
 
 type SessionStarted struct {
 	ChallengeID       string   `json:"challenge_id"`
@@ -60,11 +64,34 @@ type TurnCompleted struct {
 	TurnIndex  int        `json:"turn_index"`
 	Iterations int        `json:"iterations"`
 	Usage      TokenUsage `json:"usage"`
-	Reason     string     `json:"reason"` // "normal" | "aborted" | "max_turns" | "budget"
+	Reason     string     `json:"reason"` // "normal" | "undecided" | "stopped" | "aborted:<why>" | "max_turns" | "budget"
 }
 
 func (TurnCompleted) Kind() string   { return "turn_completed" }
 func (e TurnCompleted) Payload() any { return e }
+
+// CutShort reports whether the turn may have ended in the middle of a reply.
+func (e TurnCompleted) CutShort() bool {
+	return e.Reason == "stopped" || strings.HasPrefix(e.Reason, "aborted")
+}
+
+// Causes of a TurnInterrupted.
+const (
+	InterruptedByCandidate = "candidate_stop"
+	InterruptedByError     = "error"
+)
+
+// TurnInterrupted is emitted right before turn_completed when a turn was cut
+// short: the candidate pressed stop, or it failed. Tool calls that finished
+// keep their results; the rest were cancelled (COD-118).
+type TurnInterrupted struct {
+	TurnIndex int    `json:"turn_index"`
+	Cause     string `json:"cause"`            // candidate_stop | error
+	Detail    string `json:"detail,omitempty"` // what failed (error only)
+}
+
+func (TurnInterrupted) Kind() string   { return "turn_interrupted" }
+func (e TurnInterrupted) Payload() any { return e }
 
 type TokenUsage struct {
 	InputTokens         int `json:"input_tokens"`
@@ -139,7 +166,7 @@ type FirstMessageClassified struct {
 func (FirstMessageClassified) Kind() string   { return "first_message_classified" }
 func (e FirstMessageClassified) Payload() any { return e }
 
-// ─── 3. Candidate decisions (3 kinds, AI Collaboration core) ────────────
+// ─── 3. Candidate decisions (4 kinds, AI Collaboration core) ────────────
 
 type CandidateApproved struct {
 	ToolUseID               string `json:"tool_use_id"`
@@ -171,6 +198,18 @@ type CandidatePushedBack struct {
 
 func (CandidatePushedBack) Kind() string   { return "candidate_pushed_back" }
 func (e CandidatePushedBack) Payload() any { return e }
+
+// DecisionTimedOut is emitted when the candidate neither approved, modified
+// nor rejected a proposal in time. The proposal was not applied and its turn
+// ends with reason "undecided". It is not a rejection (COD-118).
+type DecisionTimedOut struct {
+	ToolUseID  string `json:"tool_use_id"`
+	TurnIndex  int    `json:"turn_index"`
+	TimeoutSec int    `json:"timeout_sec"`
+}
+
+func (DecisionTimedOut) Kind() string   { return "decision_timed_out" }
+func (e DecisionTimedOut) Payload() any { return e }
 
 // ─── 4. Plan-mode transitions (2 kinds) ─────────────────────────────────
 
@@ -263,4 +302,6 @@ var KnownKinds = map[string]struct{}{
 	"self_check_artifact":      {},
 	"ai_output_read":           {}, // R5: candidate dwell on assistant message
 	"candidate_reverted_edit":  {}, // R5: candidate undoes applied edit
+	"decision_timed_out":       {}, // COD-118: proposal left undecided
+	"turn_interrupted":         {}, // COD-118: stopped by the candidate, or failed
 }

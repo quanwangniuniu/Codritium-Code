@@ -46,6 +46,35 @@ func TestLoadOllamaWithoutCloudKeys(t *testing.T) {
 	}
 }
 
+func TestLoadAgentLimits(t *testing.T) {
+	for _, tc := range []struct {
+		env  string
+		def  int
+		read func(*Config) int
+	}{
+		{"AGENT_DECISION_TIMEOUT_SEC", 600, func(c *Config) int { return c.AgentDecisionTimeoutSec }},
+		{"AGENT_MAX_QUEUED_TURNS", 3, func(c *Config) int { return c.AgentMaxQueuedTurns }},
+	} {
+		t.Run(tc.env, func(t *testing.T) {
+			setBaseTestEnv(t)
+			for value, want := range map[string]int{"": tc.def, "45": 45} {
+				t.Setenv(tc.env, value)
+				cfg, err := Load()
+				if err != nil {
+					t.Fatalf("%q: Load() error = %v", value, err)
+				}
+				if got := tc.read(cfg); got != want {
+					t.Fatalf("%q: got %d, want %d", value, got, want)
+				}
+			}
+			t.Setenv(tc.env, "0")
+			if _, err := Load(); err == nil || !strings.Contains(err.Error(), tc.env) {
+				t.Fatalf("zero: err=%v, want an error naming %s", err, tc.env)
+			}
+		})
+	}
+}
+
 func TestLoadGeminiRequiresGoogleKey(t *testing.T) {
 	setBaseTestEnv(t)
 	t.Setenv("GRADER_ENGINE", "gemini")

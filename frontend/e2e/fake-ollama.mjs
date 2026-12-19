@@ -3,7 +3,13 @@
 // message:
 //   - a user message containing E2E_EDIT: two FileEdit calls, one changing
 //     excel_serial.py and one creating test_ai.py;
+//   - a user message containing E2E_CODE: a code block, which the chat can
+//     put into the open file;
 //   - a user message containing E2E_READ: a FileRead of excel_serial.py;
+//   - a user message containing E2E_SLOW: "w1 w2 … w20", a word at a time
+//     over about 2.5 seconds;
+//   - a user message containing E2E_PAUSE: "w1 … w10", and after a
+//     POST /__continue "w11 … w20";
 //   - a tool result: a short text reply that ends the turn.
 // Every tool result it receives is recorded; GET /__tool_results returns
 // them so the test can see what the backend workspace held, and
@@ -15,6 +21,9 @@ const EDIT_OLD = "MIN_SERIAL = 1\n";
 const EDIT_NEW = "MIN_SERIAL = 1  # e2e: approved edit\n";
 const NEW_PATH = "test_ai.py";
 const NEW_CONTENT = "def test_ai_file():\n    assert True\n";
+
+// Lets a paused reply go on.
+let goOn = () => {};
 
 const port = Number(process.env.FAKE_OLLAMA_PORT ?? 11435);
 const toolResults = [];
@@ -43,6 +52,16 @@ function reply(messages) {
         },
       ],
     };
+  }
+  if (text.includes("E2E_CODE")) {
+    return { content: "```python\nMIN_SERIAL = 1  # from the chat\n```" };
+  }
+  if (text.includes("E2E_SLOW")) {
+    return { content: Array.from({ length: 20 }, (_, i) => `w${i + 1} `) };
+  }
+  if (text.includes("E2E_PAUSE")) {
+    const words = (from) => Array.from({ length: 10 }, (_, i) => `w${from + i} `).join("");
+    return { content: [words(1), new Promise((resolve) => (goOn = resolve)), words(11)] };
   }
   if (text.includes("E2E_READ")) {
     return {
@@ -77,6 +96,11 @@ const server = http.createServer(async (req, res) => {
     res.end();
     return;
   }
+  if (req.method === "POST" && req.url === "/__continue") {
+    goOn();
+    res.end();
+    return;
+  }
   if (req.method === "POST" && req.url === "/api/chat") {
     const body = JSON.parse(await readBody(req));
     const messages = body.messages ?? [];
@@ -87,9 +111,18 @@ const server = http.createServer(async (req, res) => {
         toolResults.push({ tool_name: messages[i].tool_name, content: messages[i].content });
       }
     }
-    const message = { role: "assistant", ...reply(messages) };
+    const { content, tool_calls } = reply(messages);
     res.setHeader("Content-Type", "application/x-ndjson");
-    res.write(JSON.stringify({ message, done: false }) + "\n");
+    // A list of pieces is written slowly, anything else at once.
+    for (const piece of [content].flat()) {
+      if (piece instanceof Promise) {
+        await piece;
+        continue;
+      }
+      const message = { role: "assistant", content: piece, tool_calls };
+      res.write(JSON.stringify({ message, done: false }) + "\n");
+      if (Array.isArray(content)) await new Promise((r) => setTimeout(r, 125));
+    }
     res.end(
       JSON.stringify({
         message: { role: "assistant", content: "" },

@@ -42,7 +42,13 @@ type Config struct {
 	// AgentHostCommands enables the agent's RunCommand tool, which executes
 	// shell commands on this host. Off by default: see llm.WithHostCommands.
 	AgentHostCommands bool
-	Paths             Paths
+	// AgentDecisionTimeoutSec is how long an AI proposal waits for the
+	// candidate before its turn ends undecided.
+	AgentDecisionTimeoutSec int
+	// AgentMaxQueuedTurns is how many messages of one session may wait while
+	// the AI works on another.
+	AgentMaxQueuedTurns int
+	Paths               Paths
 }
 
 func Load() (*Config, error) {
@@ -86,6 +92,9 @@ func Load() (*Config, error) {
 		PublicURL:              getenv("PUBLIC_URL", "http://localhost:3000"),
 		Paths:                  paths,
 		AgentHostCommands:      getenvBool("AGENT_HOST_COMMANDS", false),
+
+		AgentDecisionTimeoutSec: getenvInt("AGENT_DECISION_TIMEOUT_SEC", 600),
+		AgentMaxQueuedTurns:     getenvInt("AGENT_MAX_QUEUED_TURNS", 3),
 	}
 
 	// The session cookie is Secure by default in prod. dev and staging may
@@ -138,6 +147,13 @@ func Load() (*Config, error) {
 		if c.OllamaTimeoutSec <= 0 {
 			return nil, fmt.Errorf("OLLAMA_TIMEOUT_SEC must be greater than zero")
 		}
+	}
+
+	if c.AgentDecisionTimeoutSec <= 0 {
+		return nil, fmt.Errorf("AGENT_DECISION_TIMEOUT_SEC must be greater than zero")
+	}
+	if c.AgentMaxQueuedTurns <= 0 {
+		return nil, fmt.Errorf("AGENT_MAX_QUEUED_TURNS must be greater than zero")
 	}
 
 	googleActive := c.GraderEngine == "gemini"

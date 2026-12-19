@@ -27,6 +27,7 @@ type Handler struct {
 
 func (h Handler) Routes(rt *httpx.Router) {
 	rt.Handle("POST /api/agent/chat", h.chat)
+	rt.Handle("POST /api/agent/stop", h.postAgentStop)
 	rt.Handle("POST /api/decision", h.postDecision)
 	rt.Handle("POST /api/events", h.postEvent)
 	rt.Handle("GET /api/sessions/{id}/stream", h.sessionStream)

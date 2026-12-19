@@ -31,7 +31,12 @@ export type SetSessionFn = (
 export function useProblemSession(
   handle: string | null,
   slug: string | null,
-): { session: ProblemSession | null; setSession: SetSessionFn } {
+): {
+  session: ProblemSession | null;
+  setSession: SetSessionFn;
+  // The state as it is now, for callbacks that cannot wait for a render.
+  readSession: () => ProblemSession | null;
+} {
   // We mirror the store entry into local React state so component reads
   // are synchronous and trigger re-renders on update.
   const [session, setLocalSession] = useState<ProblemSession | null>(() => {
@@ -73,5 +78,10 @@ export function useProblemSession(
     [handle, slug],
   );
 
-  return { session, setSession };
+  const readSession = useCallback(
+    () => (handle && slug ? getSession(handle, slug) : null),
+    [handle, slug],
+  );
+
+  return { session, setSession, readSession };
 }

@@ -8,6 +8,10 @@ export type SessionResp = {
   created: boolean;
   started_at: string;
   challenge_id: string;
+  // Chat messages that may wait while the AI works on another.
+  max_queued_turns?: number;
+  // Seq of the session's newest event when it was opened.
+  last_seq: number;
 };
 
 export type DecisionKind = "approve" | "reject" | "modify";
@@ -76,6 +80,13 @@ export const workspaceApi = {
         base_hashes: baseHashes,
       },
     }),
+  // Stops the running turn. turnIndex is the newest turn this editor knows
+  // of, 0 for whichever runs. Throws ApiError 409 "no_running_turn" when nothing is running.
+  stop: (sessionId: string, turnIndex: number): Promise<{ turn_index: number }> =>
+    apiRequest("/api/agent/stop", {
+      method: "POST",
+      json: { session_id: sessionId, turn_index: turnIndex },
+    }),
   decision: (
     sessionId: string,
     toolUseId: string,
@@ -93,8 +104,11 @@ export const workspaceApi = {
         comment: opts?.comment ?? "",
       },
     }),
-  streamURL: (sessionId: string) =>
-    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/stream`,
+  // after: seq of the last event applied; the stream goes on from there.
+  // Without it the stream starts from whenever the backend gets the request.
+  streamURL: (sessionId: string, after?: number) =>
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/stream` +
+    (after === undefined ? "" : `?after=${after}`),
   tipsMessages: (sessionId: string) =>
     apiRequest<{ messages: TipsMessage[] }>(
       `/api/tips/messages?session_id=${encodeURIComponent(sessionId)}`,

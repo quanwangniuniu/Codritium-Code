@@ -2,6 +2,10 @@ package events
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"reflect"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -45,15 +49,15 @@ func makeSession(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	return id
 }
 
-func TestKnownKinds_Has16Kinds(t *testing.T) {
+func TestKnownKinds_IsTheClosedSet(t *testing.T) {
 	// Spec sets the closed set; defend against accidental kind drift.
-	const want = 16
+	const want = 18
 	if got := len(KnownKinds); got != want {
 		t.Fatalf("KnownKinds len = %d, want %d", got, want)
 	}
-	for _, k := range []string{"ai_output_read", "candidate_reverted_edit"} {
+	for _, k := range []string{"ai_output_read", "candidate_reverted_edit", "decision_timed_out", "turn_interrupted"} {
 		if _, ok := KnownKinds[k]; !ok {
-			t.Fatalf("R5 event missing from KnownKinds: %q", k)
+			t.Fatalf("event missing from KnownKinds: %q", k)
 		}
 	}
 }
@@ -228,94 +232,179 @@ func TestStore_ConcurrentAppendUniqueSeq(t *testing.T) {
 	}
 }
 
-func TestStore_SubscribeReceivesEnvelopes(t *testing.T) {
-	pool := setupPool(t)
-	store := NewStore(pool)
-	sid := makeSession(t, pool)
-
-	ch := make(chan Envelope, 4)
-	cancel := store.Subscribe(sid, ch)
-	defer cancel()
-
-	for i := 0; i < 3; i++ {
+func appendN(t *testing.T, store *Store, sid uuid.UUID, n int) {
+	t.Helper()
+	for i := 0; i < n; i++ {
 		if _, err := store.Append(context.Background(), sid, SessionStarted{
-			ChallengeID: "x",
-			Difficulty:  "medium",
+			ChallengeID: "x", Difficulty: "medium",
 		}); err != nil {
-			t.Fatalf("append: %v", err)
-		}
-	}
-
-	timeout := time.After(2 * time.Second)
-	got := []int64{}
-	for len(got) < 3 {
-		select {
-		case env := <-ch:
-			got = append(got, env.Seq)
-			if env.Kind != "session_started" {
-				t.Fatalf("env.Kind = %q", env.Kind)
-			}
-		case <-timeout:
-			t.Fatalf("only received %d envelopes: %v", len(got), got)
-		}
-	}
-	for i, want := range []int64{1, 2, 3} {
-		if got[i] != want {
-			t.Fatalf("got[%d]=%d want %d", i, got[i], want)
-		}
-	}
-}
-
-func TestStore_SubscribeIsolatedPerSession(t *testing.T) {
-	pool := setupPool(t)
-	store := NewStore(pool)
-	sidA := makeSession(t, pool)
-	sidB := makeSession(t, pool)
-
-	chA := make(chan Envelope, 4)
-	store.Subscribe(sidA, chA)
-
-	// Append on sidB; chA must not see it.
-	if _, err := store.Append(context.Background(), sidB, SessionStarted{
-		ChallengeID: "x",
-		Difficulty:  "medium",
-	}); err != nil {
-		t.Fatalf("append B: %v", err)
-	}
-
-	select {
-	case env := <-chA:
-		t.Fatalf("chA received env for sidB: %+v", env)
-	case <-time.After(200 * time.Millisecond):
-		// expected: nothing
-	}
-}
-
-func TestStore_SubscribeDropsOnSlowConsumer(t *testing.T) {
-	pool := setupPool(t)
-	store := NewStore(pool)
-	sid := makeSession(t, pool)
-
-	// Channel capacity 1 — second envelope will be dropped, not block.
-	ch := make(chan Envelope, 1)
-	store.Subscribe(sid, ch)
-
-	// Two appends back to back; the second one must not block Append.
-	for i := 0; i < 2; i++ {
-		_, err := store.Append(context.Background(), sid, SessionStarted{
-			ChallengeID: "x",
-			Difficulty:  "medium",
-		})
-		if err != nil {
 			t.Fatalf("append #%d: %v", i, err)
 		}
 	}
+}
 
-	// One envelope received, the other dropped.
-	select {
-	case <-ch:
-		// fine
-	case <-time.After(200 * time.Millisecond):
-		t.Fatal("expected at least one envelope buffered")
+func seqsSince(t *testing.T, store *Store, sid uuid.UUID, after int64, limit int) []int64 {
+	t.Helper()
+	envs, err := store.Since(context.Background(), sid, after, limit)
+	if err != nil {
+		t.Fatalf("since %d: %v", after, err)
 	}
+	got := []int64{}
+	for _, env := range envs {
+		got = append(got, env.Seq)
+	}
+	return got
+}
+
+func TestStore_SinceReturnsWhatCameAfter(t *testing.T) {
+	pool := setupPool(t)
+	store := NewStore(pool)
+	sid, other := makeSession(t, pool), makeSession(t, pool)
+	ctx := context.Background()
+
+	if last, err := store.LastSeq(ctx, sid); err != nil || last != 0 {
+		t.Fatalf("last seq of an empty session = %d, %v", last, err)
+	}
+	appendN(t, store, sid, 2)
+	// The transcript takes seq 3: a gap between events is normal.
+	if err := store.AppendMessage(ctx, sid, "user", []byte(`[]`)); err != nil {
+		t.Fatal(err)
+	}
+	appendN(t, store, sid, 2)
+	appendN(t, store, other, 1)
+
+	for _, c := range []struct {
+		after int64
+		limit int
+		want  []int64
+	}{
+		{0, 10, []int64{1, 2, 4, 5}},
+		{2, 10, []int64{4, 5}},
+		{0, 3, []int64{1, 2, 4}},
+		{5, 10, []int64{}},
+	} {
+		if got := seqsSince(t, store, sid, c.after, c.limit); !slices.Equal(got, c.want) {
+			t.Errorf("since(%d, limit %d) = %v, want %v", c.after, c.limit, got, c.want)
+		}
+	}
+	if last, err := store.LastSeq(ctx, sid); err != nil || last != 5 {
+		t.Fatalf("last seq = %d, %v; want 5", last, err)
+	}
+}
+
+// What is read back must look to the client like what was written.
+func TestStore_SinceKeepsTheEvent(t *testing.T) {
+	pool := setupPool(t)
+	store := NewStore(pool)
+	sid := makeSession(t, pool)
+	empty := ""
+
+	wrote, err := store.Append(context.Background(), sid, ToolResult{
+		ToolUseID: "tu-1", OutputSummary: "ok <b>&\u2028", Path: "a.py", AfterContent: &empty,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	envs, err := store.Since(context.Background(), sid, 0, 10)
+	if err != nil || len(envs) != 1 {
+		t.Fatalf("since = %v, %v", envs, err)
+	}
+	asClient := func(env Envelope) map[string]any {
+		raw, err := json.Marshal(env)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var out map[string]any
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatal(err)
+		}
+		return out
+	}
+	want, got := asClient(wrote), asClient(envs[0])
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("read back %v\nwrote     %v", got, want)
+	}
+	// An emptied file is "", not a missing field.
+	if content, ok := got["payload"].(map[string]any)["after_content"]; !ok || content != "" {
+		t.Fatalf("after_content = %v, %v", content, ok)
+	}
+}
+
+func TestStore_AppendWakesOnlyTheSessionsReaders(t *testing.T) {
+	pool := setupPool(t)
+	store := NewStore(pool)
+	sid, other := makeSession(t, pool), makeSession(t, pool)
+	woken, cancel := store.Subscribe(sid)
+	defer cancel()
+
+	appendN(t, store, other, 1)
+	select {
+	case <-woken:
+		t.Fatal("woken by another session's event")
+	default:
+	}
+	appendN(t, store, sid, 1)
+	select {
+	case <-woken:
+	default:
+		t.Fatal("not woken by the session's event")
+	}
+}
+
+// A reader that only ever asks for what came after the last seq it saw must
+// not miss an event, however many are written at once.
+func TestStore_ReaderMissesNothingWhileEventsAreWrittenAtOnce(t *testing.T) {
+	pool := setupPool(t)
+	store := NewStore(pool)
+	sid := makeSession(t, pool)
+	woken, cancel := store.Subscribe(sid)
+	defer cancel()
+
+	const writers, each = 4, 60
+	for range writers {
+		go func() {
+			for range each {
+				if _, err := store.Append(context.Background(), sid, SessionStarted{ChallengeID: "x"}); err != nil {
+					t.Errorf("append: %v", err)
+				}
+			}
+		}()
+	}
+
+	var after int64
+	read := 0
+	deadline := time.After(20 * time.Second)
+	for read < writers*each {
+		for _, seq := range seqsSince(t, store, sid, after, 1000) {
+			if seq != after+1 {
+				t.Fatalf("seq %d came after %d", seq, after)
+			}
+			after = seq
+			read++
+		}
+		if read == writers*each {
+			return
+		}
+		select {
+		case <-woken:
+		case <-deadline:
+			t.Fatalf("read %d of %d events", read, writers*each)
+		}
+	}
+}
+
+// Waiting for another event to be written ends with the caller's context.
+func TestStore_AppendStopsWaitingWithItsContext(t *testing.T) {
+	pool := setupPool(t)
+	store := NewStore(pool)
+	sid := makeSession(t, pool)
+	store.counter(sid).appending <- struct{}{} // another event is being written
+
+	ctx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	if _, err := store.Append(ctx, sid, SessionStarted{}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("append = %v, want deadline exceeded", err)
+	}
+	<-store.counter(sid).appending
+	appendN(t, store, sid, 1)
 }

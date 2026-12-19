@@ -1,10 +1,28 @@
 "use client";
 
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { workspaceApi } from "@/features/workspace/api";
+import type { SendOutcome } from "@/features/workspace/lib/message-queue";
 import {
-  applyToolResult,
-  markPatchResolved,
+  createTurnTracker,
+  IDLE_TURN,
+  type EndedTurn,
+  type Reply,
+  type TurnTracker,
+  type TurnView,
+} from "@/features/workspace/lib/turn-tracker";
+import {
+  applyEnvelope,
+  closeLostTurns,
+  isApplied,
+  lastAppliedSeq,
+  turnsWithOpenProposals,
+} from "@/features/workspace/lib/session-events";
+import type { ProblemSession } from "@/features/workspace/lib/session-store";
+import {
+  editedSinceApproval,
+  isFileEdit,
+  openReply,
   parseToolResult,
   patchFromProposal,
   updateTextMessage,
@@ -12,7 +30,9 @@ import {
 import type {
   ChatMessage,
   PendingPatch,
+  ReplyChunk,
   StreamEnvelope,
+  StreamReady,
 } from "@/features/workspace/types";
 import { t } from "@/shared/i18n";
 import { toast } from "@/shared/lib/toast";
@@ -21,7 +41,6 @@ import {
   applyChatSync,
   conflictsFromBody,
   filesToAdd,
-  recordServerHash,
   type SyncConflict,
 } from "@/features/workspace/lib/workspace-sync";
 import type { SetSessionFn } from "./useProblemSession";
@@ -31,148 +50,189 @@ interface SessionEventsOptions {
   sessionId: string | null;
   fileContents: Record<string, string>;
   setSession: SetSessionFn;
+  readSession: () => ProblemSession | null;
+  // The AI asks for a decision. The proposal itself is in the session.
   onProposal: (patch: PendingPatch) => void;
-  onDecided: (toolUseId: string) => void;
   // base_hashes to send for this backend session.
   getBaseHashes: (sessionId: string) => Record<string, string>;
-  // The backend refused the sync (409); retryText is the unsent message.
-  onConflict: (conflicts: SyncConflict[], retryText: string) => void;
+  // The backend refused the sync (409). The message was not sent; the
+  // composer holds it until every file is resolved.
+  onConflict: (conflicts: SyncConflict[]) => void;
 }
 
 // Agent chat over the session SSE stream: sends a turn, streams assistant
 // text into the placeholder message, and folds tool proposals / decisions
-// / turn completion envelopes into the chat timeline.
+// / turn completion envelopes into the chat timeline. What an event changes in
+// the saved session is in lib/session-events; here is what it means for this
+// page: the running turn, toasts.
 export function useSessionEvents({
   sessionId,
   fileContents,
   setSession,
+  readSession,
   onProposal,
-  onDecided,
   getBaseHashes,
   onConflict,
 }: SessionEventsOptions) {
-  const [busy, setBusy] = useState(false);
-  const [streamingAssistantId, setStreamingAssistantId] = useState<
-    string | null
-  >(null);
-  // FileEdit calls whose tool_result has not arrived yet; an error result
-  // for one of them is surfaced as a toast, not only inside the card.
-  const openEdits = useRef(new Set<string>());
+  // The tracker knows what we wait for; `turn` is its state on screen.
+  const [turn, setTurn] = useState<TurnView>(IDLE_TURN);
+  const turns = useRef(createTurnTracker());
+  const show = useCallback((tracker: TurnTracker) => {
+    if (tracker === turns.current) setTurn(tracker.view());
+  }, []);
+  useEffect(() => {
+    // Turn numbers start over in another session. In this one, a reply may
+    // still be open from before the page was refreshed.
+    const session = readSession();
+    const tracker = createTurnTracker(
+      session && sessionId ? openReply(session, sessionId) : null,
+    );
+    turns.current = tracker;
+    show(tracker);
+    return () => tracker.dispose();
+  }, [sessionId, readSession, show]);
+  // The turns we were waiting for when the stream last connected.
+  const turnsAtConnect = useRef<number[]>([]);
   // Paths a tool_result updated since the last chat request went out.
   const newerPaths = useRef(new Set<string>());
 
+  const showReply = useCallback(
+    (reply: Reply | null) => {
+      if (!reply) return;
+      const { messageId, text } = reply;
+      setSession((prev) => ({
+        ...prev,
+        messages: updateTextMessage(prev.messages, messageId, (m) => ({
+          ...m,
+          content: text,
+        })),
+      }));
+    },
+    [setSession],
+  );
+
+  // Closes our reply once its turn is over.
+  const finishTurn = useCallback(
+    (ended: EndedTurn | null) => {
+      if (!ended) return;
+      const { messageId, text, interrupted } = ended;
+      setSession((prev) => ({
+        ...prev,
+        messages: updateTextMessage(prev.messages, messageId, (m) => ({
+          ...m,
+          content: text,
+          streaming: false,
+          ...(interrupted ? { interrupted } : {}),
+        })),
+      }));
+    },
+    [setSession],
+  );
+
   const onEnvelope = useCallback(
     (env: StreamEnvelope) => {
+      const before = readSession();
+      if (!before || isApplied(before, env)) return;
+      setSession((prev) => applyEnvelope(prev, env));
+
       switch (env.kind) {
         case "tool_use_proposed": {
-          const patch = patchFromProposal(env, fileContents);
-          const auto = patch.auto === true;
-          if (patch.tool === "FileEdit") openEdits.current.add(patch.toolUseId);
-          if (!auto) onProposal(patch);
-          setSession((prev) => ({
-            ...prev,
-            messages: [
-              ...prev.messages,
-              {
-                kind: "patch",
-                id: `p-${patch.toolUseId}`,
-                pending: patch,
-                ...(auto ? { resolved: { kind: "approve" as const } } : {}),
-              },
-            ],
-          }));
+          const patch = patchFromProposal(env, before.fileContents);
+          if (!patch.auto) onProposal(patch);
           break;
         }
         case "tool_result": {
           const { toolUseId, result } = parseToolResult(env.payload);
-          if (result.isError && openEdits.current.has(toolUseId)) {
-            // An approved edit the backend could not write (e.g. the file
-            // changed since the proposal): the editor keeps its copy.
-            toast.error(t("patch_apply_failed"));
-          }
-          openEdits.current.delete(toolUseId);
           const { path, afterHash } = result;
-          if (!result.isError && path && afterHash) {
+          if (result.isError) {
+            // An approved edit the backend could not write (e.g. the file
+            // changed since the proposal): the editor keeps its copy. Said
+            // in a toast, not only inside the card.
+            if (isFileEdit(before.messages, toolUseId)) {
+              toast.error(t("patch_apply_failed"));
+            }
+          } else if (path && editedSinceApproval(before, toolUseId, result)) {
+            toast.warn(t("patch_result_kept_mine", { params: { path } }));
+          } else if (path && afterHash) {
             // Newer than the hashes the pending chat response will carry.
             newerPaths.current.add(path);
           }
-          setSession((prev) => {
-            const next = applyToolResult(prev, toolUseId, result);
-            return !result.isError && path && afterHash
-              ? recordServerHash(next, env.session_id, path, afterHash)
-              : next;
-          });
           break;
         }
-        case "candidate_approved":
-        case "candidate_rejected": {
-          const id = String(env.payload.tool_use_id ?? "");
-          const decisionKind =
-            env.kind === "candidate_rejected"
-              ? "reject"
-              : env.payload.modified === true
-                ? "modify"
-                : "approve";
-
-          onDecided(id);
-          setSession((prev) => ({
-            ...prev,
-            messages: markPatchResolved(prev.messages, id, decisionKind),
-          }));
+        case "turn_interrupted": {
+          turns.current.interrupted(
+            Number(env.payload.turn_index),
+            env.payload.cause === "candidate_stop" ? "candidate_stop" : "error",
+          );
           break;
         }
         case "turn_completed": {
-          if (streamingAssistantId) {
-            setSession((prev) => ({
-              ...prev,
-              messages: updateTextMessage(
-                prev.messages,
-                streamingAssistantId,
-                (m) => ({
-                  ...m,
-                  streaming: false,
-                }),
-              ),
-            }));
-            setStreamingAssistantId(null);
-          }
-          setBusy(false);
+          finishTurn(turns.current.completed(Number(env.payload.turn_index)));
+          show(turns.current);
           break;
         }
       }
     },
-    [fileContents, streamingAssistantId, setSession, onProposal, onDecided],
+    [
+      readSession,
+      setSession,
+      onProposal,
+      finishTurn,
+      show,
+    ],
   );
 
-  const onTextDelta = useCallback(
-    (delta: string) => {
-      if (!streamingAssistantId) return;
-      setSession((prev) => ({
-        ...prev,
-        messages: updateTextMessage(
-          prev.messages,
-          streamingAssistantId,
-          (m) => ({
-            ...m,
-            content: m.content + delta,
-          }),
-        ),
-      }));
+  const onReplyText = useCallback(
+    ({ turn_index, text, start }: ReplyChunk) =>
+      showReply(turns.current.replyText(turn_index, text, start === true)),
+    [showReply],
+  );
+
+  const onReady = useCallback(
+    ({ open_turns }: StreamReady) => {
+      // We have every event there is. A turn we knew before we connected and
+      // that still has no end must be open on the backend; otherwise a restart
+      // of the backend killed it, and no end will ever come. (One we learned
+      // of since may only be too new for the list.)
+      const lost = turnsAtConnect.current.filter((t) => !open_turns.includes(t));
+      if (!sessionId || lost.length === 0) return;
+      setSession((prev) => closeLostTurns(prev, sessionId, lost));
+      const tracker = turns.current;
+      const turn = tracker.activeTurn();
+      if (turn === undefined || !lost.includes(turn)) return;
+      tracker.interrupted(turn, "error");
+      finishTurn(tracker.abandon());
+      show(tracker);
     },
-    [streamingAssistantId, setSession],
+    [sessionId, setSession, finishTurn, show],
   );
 
   const streamOpts = useMemo(
-    () => ({ onEnvelope, onTextDelta }),
-    [onEnvelope, onTextDelta],
+    () => ({
+      onConnect: () => {
+        const session = readSession();
+        if (!session || !sessionId) return undefined;
+        const turn = turns.current.activeTurn();
+        turnsAtConnect.current = [
+          ...(turn === undefined ? [] : [turn]),
+          ...turnsWithOpenProposals(session, sessionId),
+        ];
+        return lastAppliedSeq(session, sessionId);
+      },
+      onReady,
+      onEnvelope,
+      onReplyText,
+    }),
+    [sessionId, readSession, onReady, onEnvelope, onReplyText],
   );
   useSessionStream(sessionId, streamOpts);
 
-  const send = async (text: string) => {
+  const send = async (text: string): Promise<SendOutcome> => {
     if (!sessionId) {
       toast.warn("Session not ready yet. Try again in a moment.");
-      return;
+      return "refused";
     }
+    const tracker = turns.current;
     const userMsg: ChatMessage = {
       id: `u-${Date.now()}`,
       role: "user",
@@ -189,8 +249,8 @@ export function useSessionEvents({
       ...prev,
       messages: [...prev.messages, userMsg, assistantMsg],
     }));
-    setStreamingAssistantId(assistantId);
-    setBusy(true);
+    tracker.sending();
+    show(tracker);
     newerPaths.current.clear();
     try {
       const res = await workspaceApi.chat(
@@ -201,33 +261,76 @@ export function useSessionEvents({
       );
       const missing = res.missing_files ?? [];
       const newer = new Set(newerPaths.current);
-      setSession((prev) =>
-        applyChatSync(prev, sessionId, res.hashes, missing, newer),
-      );
+      const turn = { sessionId, index: res.turn_index };
+      setSession((prev) => ({
+        ...applyChatSync(prev, sessionId, res.hashes, missing, newer),
+        messages: updateTextMessage(prev.messages, assistantId, (m) => ({
+          ...m,
+          turn,
+        })),
+      }));
       const added = filesToAdd(fileContents, missing, newer).length;
       if (added > 0) {
         toast.info(t("sync_files_added", { params: { n: added } }));
       }
+      finishTurn(tracker.accepted(res.turn_index, assistantId));
+      showReply(tracker.reply());
+      show(tracker);
+      return "taken";
     } catch (e) {
       const conflict = hasErrorCode(e, "workspace_conflict", 409);
-      if (!conflict) console.error("chat send failed:", e);
+      const full = hasErrorCode(e, "turn_queue_full", 429);
+      // The backend said no before starting a turn: the message goes back to
+      // the composer, so it may not look sent. After any other failure the
+      // backend may have it, and it stays.
+      const unsent = conflict || full;
+      if (!unsent) console.error("chat send failed:", e);
       setSession((prev) => ({
         ...prev,
-        // On a conflict no turn started: drop the message too; it is sent
-        // again once the conflict is resolved.
         messages: prev.messages.filter(
-          (m) => m.id !== assistantId && !(conflict && m.id === userMsg.id),
+          (m) => m.id !== assistantId && !(unsent && m.id === userMsg.id),
         ),
       }));
-      setStreamingAssistantId(null);
-      setBusy(false);
+      if (full) tracker.refused();
+      else tracker.failed();
+      show(tracker);
       if (conflict && isApiError(e)) {
-        onConflict(conflictsFromBody(e.body), text);
-      } else {
-        toast.error(t("chat_send_failed"));
+        onConflict(conflictsFromBody(e.body));
+        return "held";
       }
+      if (full) {
+        toast.warn(t("chat_queue_full"));
+        return "refused";
+      }
+      toast.error(t("chat_send_failed"));
+      return "taken";
     }
   };
 
-  return { busy, send };
+  // Ends the running turn. The chat leaves its busy state when the turn's
+  // events arrive, not here.
+  const stop = async () => {
+    if (!sessionId) return;
+    const tracker = turns.current;
+    const request = tracker.beginStop();
+    if (!request) return;
+    show(tracker);
+    try {
+      await workspaceApi.stop(sessionId, request.turnIndex);
+    } catch (e) {
+      // Too late to matter: another turn may be running by now.
+      if (!tracker.stopFailed(request)) return;
+      if (hasErrorCode(e, "no_running_turn", 409)) {
+        // It had already ended and we missed the event.
+        finishTurn(tracker.abandon());
+        show(tracker);
+        return;
+      }
+      console.error("stop failed:", e);
+      show(tracker);
+      toast.error(t("chat_stop_failed"));
+    }
+  };
+
+  return { ...turn, send, stop };
 }
