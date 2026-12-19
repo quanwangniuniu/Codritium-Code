@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -55,7 +56,7 @@ func (g graderSandboxRunner) RunPytest(ctx context.Context, files map[string]str
 // NewFactory builds the AgentRegistry factory: a fresh Agent per session,
 // with the problem's starter files as its workspace and the hidden test
 // protected by deny rules.
-func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, sandbox grader.Sandbox, tools llm.Registry) llm.AgentFactory {
+func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, sandbox grader.Sandbox, tools llm.Registry, decisionTimeout time.Duration) llm.AgentFactory {
 	return func(ctx context.Context, sessionID uuid.UUID, slug string) (*llm.Agent, error) {
 		prob, err := problemStore.Get(ctx, slug)
 		if err != nil {
@@ -75,15 +76,16 @@ func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *
 		}
 
 		return &llm.Agent{
-			Stream:       stream,
-			Events:       store,
-			Text:         text,
-			Waiter:       waiter,
-			Tools:        tools,
-			Workspace:    llm.NewWorkspace(files),
-			Sandbox:      graderSandboxRunner{sandbox: sandbox},
-			TmpFS:        tmpFS,
-			SystemPrompt: systemPrompt,
+			Stream:          stream,
+			Events:          store,
+			Text:            text,
+			Waiter:          waiter,
+			Tools:           tools,
+			Workspace:       llm.NewWorkspace(files),
+			Sandbox:         graderSandboxRunner{sandbox: sandbox},
+			TmpFS:           tmpFS,
+			SystemPrompt:    systemPrompt,
+			DecisionTimeout: decisionTimeout,
 			Deny: []llm.DenyRule{
 				{Tool: "FileEdit", PathPattern: hiddenTestFile, Reason: "hidden test file is protected"},
 				{Tool: "FileRead", PathPattern: hiddenTestFile, Reason: "hidden test file is protected"},

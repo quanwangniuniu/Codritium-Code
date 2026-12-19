@@ -384,6 +384,11 @@ describe("message helpers", () => {
     expect(out[0]).toBe(messages[0]);
   });
 
+  it("marks an undecided patch expired, which is not a rejection", () => {
+    const out = markPatchResolved(messages, "tu1", "expired");
+    expect(out[2]).toMatchObject({ resolved: { kind: "expired" } });
+  });
+
   it("attaches a tool result to the matching patch", () => {
     const out = attachToolResult(messages, "tu1", {
       summary: "1 passed",

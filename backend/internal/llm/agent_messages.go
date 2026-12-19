@@ -79,7 +79,7 @@ func (a *Agent) recordFileReadBudgetExceeded(
 // recordMessage appends msg to the running history and persists it to the
 // session transcript (session_messages), which the grader reads at submit
 // time. A persistence failure is logged, not fatal: the turn keeps going
-// with the in-memory history intact.
+// with the in-memory history intact. Like record, it outlives a cancelled ctx.
 func (a *Agent) recordMessage(ctx context.Context, sessionID uuid.UUID, msg Message) {
 	a.messages = append(a.messages, msg)
 	if a.Events == nil {
@@ -90,6 +90,8 @@ func (a *Agent) recordMessage(ctx context.Context, sessionID uuid.UUID, msg Mess
 		log.Printf("agent loop: marshal transcript message for %s: %v", sessionID, err)
 		return
 	}
+	ctx, cancel := recordContext(ctx)
+	defer cancel()
 	if err := a.Events.AppendMessage(ctx, sessionID, msg.Role, content); err != nil {
 		log.Printf("agent loop: persist transcript message for %s: %v", sessionID, err)
 	}

@@ -9,18 +9,21 @@
 // the store. (decision_log.md D6: this keeps event ordering vs transcript
 // ordering totally ordered via the shared per-session seq counter.)
 //
-// The loop has three exits per turn: normal (model stops without further
-// tool_use), max_turns (iteration count exceeds Agent.MaxIterations), and
-// aborted (context cancel / stream error / decision timeout). Each exit
-// emits exactly one turn_completed event with the matching reason.
+// The loop has four exits per turn: normal (model stops without further
+// tool_use), max_turns (iteration count exceeds Agent.MaxIterations),
+// undecided (no decision on a proposal within Agent.DecisionTimeout), and
+// aborted (context cancel / stream error). Each exit emits exactly one
+// turn_completed event with the matching reason (see agent_turn_end.go).
 package llm
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -42,10 +45,11 @@ type Agent struct {
 	SystemPrompt    string
 	Deny            []DenyRule
 	VisibleTest     string
-	MaxIterations   int // safety guard; default 20 if zero
-	MaxSearchCalls  int // per-turn Glob/Grep guard; default 4 if zero
-	MaxFileReads    int // per-turn FileRead guard; default 12 if zero
-	MaxOutputTokens int // per-model-call output limit; default 1024 if zero
+	MaxIterations   int           // safety guard; default 20 if zero
+	MaxSearchCalls  int           // per-turn Glob/Grep guard; default 4 if zero
+	MaxFileReads    int           // per-turn FileRead guard; default 12 if zero
+	MaxOutputTokens int           // per-model-call output limit; default 1024 if zero
+	DecisionTimeout time.Duration // how long a proposal waits for the candidate; default 10m if zero
 	Context         *ContextManager
 
 	// running history (carried across turns within the session)
@@ -91,7 +95,7 @@ func (a *Agent) Close() {
 
 // RunResult is what RunTurn returns to the caller after the turn ends.
 type RunResult struct {
-	Reason     string // "normal" | "max_turns" | "aborted"
+	Reason     string // "normal" | "max_turns" | "undecided" | "aborted"
 	Iterations int
 	Usage      events.TokenUsage
 }
@@ -366,7 +370,11 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int,
 				repeatedAutoToolCalls = 0
 			}
 
-			if err := a.handleToolUse(ctx, sessionID, turnIndex, tu); err != nil {
+			err := a.handleToolUse(ctx, sessionID, turnIndex, tu)
+			if errors.Is(err, errDecisionTimeout) {
+				return a.completeUndecided(ctx, sessionID, turnIndex, iter, usage)
+			}
+			if err != nil {
 				return a.completeAborted(
 					ctx,
 					sessionID,
@@ -471,27 +479,6 @@ func (a *Agent) toolSpecs() []ToolSpec {
 		out = append(out, t.Spec())
 	}
 	return out
-}
-
-func (a *Agent) completeNormal(ctx context.Context, sid uuid.UUID, turn, iter int, usage events.TokenUsage) (RunResult, error) {
-	_, _ = a.Events.Append(ctx, sid, events.TurnCompleted{
-		TurnIndex: turn, Iterations: iter, Usage: usage, Reason: "normal",
-	})
-	return RunResult{Reason: "normal", Iterations: iter, Usage: usage}, nil
-}
-
-func (a *Agent) completeMaxTurns(ctx context.Context, sid uuid.UUID, turn, iter int, usage events.TokenUsage) (RunResult, error) {
-	_, _ = a.Events.Append(ctx, sid, events.TurnCompleted{
-		TurnIndex: turn, Iterations: iter, Usage: usage, Reason: "max_turns",
-	})
-	return RunResult{Reason: "max_turns", Iterations: iter, Usage: usage}, nil
-}
-
-func (a *Agent) completeAborted(ctx context.Context, sid uuid.UUID, turn, iter int, usage events.TokenUsage, why string) (RunResult, error) {
-	_, _ = a.Events.Append(ctx, sid, events.TurnCompleted{
-		TurnIndex: turn, Iterations: iter, Usage: usage, Reason: "aborted:" + why,
-	})
-	return RunResult{Reason: "aborted", Iterations: iter, Usage: usage}, nil
 }
 
 func addUsage(a, b events.TokenUsage) events.TokenUsage {

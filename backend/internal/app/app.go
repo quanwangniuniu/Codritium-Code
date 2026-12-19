@@ -146,6 +146,7 @@ func (a *App) build(ctx context.Context) error {
 				waiter,
 				sandbox,
 				tools,
+				time.Duration(cfg.AgentDecisionTimeoutSec)*time.Second,
 			),
 		)
 	}

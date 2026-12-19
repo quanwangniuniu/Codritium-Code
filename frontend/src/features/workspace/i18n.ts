@@ -40,6 +40,7 @@ export const workspaceEn = {
   patch_decision_failed: "Decision failed. Please try again.",
   patch_label_approved: "Approved",
   patch_label_auto: "Auto",
+  patch_label_expired: "No decision (timed out)",
   patch_label_modified: "Modified & approved",
   patch_label_rejected: "Rejected",
   patch_modify: "Modify",

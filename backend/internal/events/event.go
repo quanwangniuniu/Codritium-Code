@@ -1,10 +1,10 @@
-// Package events models the 14 structured event kinds the v0.8
+// Package events models the structured event kinds (KnownKinds) the v0.8
 // candidate-agent emits and persists for the grader to consume.
 //
 // Spec: PLAN/v0.8/design/events_payload_spec.md
 //
 // Each event type satisfies Event by providing a stable Kind() string (one of
-// the 14 well-known kinds the grader knows about) and a Payload() that is
+// the well-known kinds the grader knows about) and a Payload() that is
 // JSON-marshalled into session_events.payload (JSONB) without any framing
 // container. Adding a new kind requires updating both the design spec and the
 // grader contracts; do not invent kinds at the call site.
@@ -14,7 +14,7 @@ import "github.com/google/uuid"
 
 // Event is the contract every emitted event satisfies.
 type Event interface {
-	// Kind returns one of the 14 well-known kind strings.
+	// Kind returns one of the well-known kind strings in KnownKinds.
 	Kind() string
 	// Payload returns the JSON-marshallable body that lands in
 	// session_events.payload. By convention it is the event struct itself.
@@ -60,7 +60,7 @@ type TurnCompleted struct {
 	TurnIndex  int        `json:"turn_index"`
 	Iterations int        `json:"iterations"`
 	Usage      TokenUsage `json:"usage"`
-	Reason     string     `json:"reason"` // "normal" | "aborted" | "max_turns" | "budget"
+	Reason     string     `json:"reason"` // "normal" | "undecided" | "aborted:<why>" | "max_turns" | "budget"
 }
 
 func (TurnCompleted) Kind() string   { return "turn_completed" }
@@ -139,7 +139,7 @@ type FirstMessageClassified struct {
 func (FirstMessageClassified) Kind() string   { return "first_message_classified" }
 func (e FirstMessageClassified) Payload() any { return e }
 
-// ─── 3. Candidate decisions (3 kinds, AI Collaboration core) ────────────
+// ─── 3. Candidate decisions (4 kinds, AI Collaboration core) ────────────
 
 type CandidateApproved struct {
 	ToolUseID               string `json:"tool_use_id"`
@@ -171,6 +171,18 @@ type CandidatePushedBack struct {
 
 func (CandidatePushedBack) Kind() string   { return "candidate_pushed_back" }
 func (e CandidatePushedBack) Payload() any { return e }
+
+// DecisionTimedOut is emitted when the candidate neither approved, modified
+// nor rejected a proposal in time. The proposal was not applied and its turn
+// ends with reason "undecided". It is not a rejection (COD-118).
+type DecisionTimedOut struct {
+	ToolUseID  string `json:"tool_use_id"`
+	TurnIndex  int    `json:"turn_index"`
+	TimeoutSec int    `json:"timeout_sec"`
+}
+
+func (DecisionTimedOut) Kind() string   { return "decision_timed_out" }
+func (e DecisionTimedOut) Payload() any { return e }
 
 // ─── 4. Plan-mode transitions (2 kinds) ─────────────────────────────────
 
@@ -263,4 +275,5 @@ var KnownKinds = map[string]struct{}{
 	"self_check_artifact":      {},
 	"ai_output_read":           {}, // R5: candidate dwell on assistant message
 	"candidate_reverted_edit":  {}, // R5: candidate undoes applied edit
+	"decision_timed_out":       {}, // COD-118: proposal left undecided
 }

@@ -34,6 +34,7 @@ const backendEnv: Record<string, string> = {
   OLLAMA_TIMEOUT_SEC: "30",
   CLAUDE_FALLBACK_ENABLED: "false",
   AGENT_HOST_COMMANDS: "false",
+  AGENT_DECISION_TIMEOUT_SEC: "600",
   ANTHROPIC_API_KEY: "",
   GOOGLE_API_KEY: "",
   GOOGLE_OAUTH_CLIENT_ID: "",

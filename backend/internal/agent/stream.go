@@ -17,7 +17,7 @@ import (
 // SessionStream is GET /api/sessions/{id}/stream. It is a long-lived SSE
 // connection that pushes two SSE event types (chat_loop_skeleton §6):
 //
-//	event: agent_event   ← 16 structured event kinds (closed set)
+//	event: agent_event   ← structured event kinds (events.KnownKinds)
 //	event: message       ← assistant streaming text deltas (free text)
 //
 // Frontend subscribes once per session; one EventSource handles both

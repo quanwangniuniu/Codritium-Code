@@ -45,15 +45,15 @@ func makeSession(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	return id
 }
 
-func TestKnownKinds_Has16Kinds(t *testing.T) {
+func TestKnownKinds_IsTheClosedSet(t *testing.T) {
 	// Spec sets the closed set; defend against accidental kind drift.
-	const want = 16
+	const want = 17
 	if got := len(KnownKinds); got != want {
 		t.Fatalf("KnownKinds len = %d, want %d", got, want)
 	}
-	for _, k := range []string{"ai_output_read", "candidate_reverted_edit"} {
+	for _, k := range []string{"ai_output_read", "candidate_reverted_edit", "decision_timed_out"} {
 		if _, ok := KnownKinds[k]; !ok {
-			t.Fatalf("R5 event missing from KnownKinds: %q", k)
+			t.Fatalf("event missing from KnownKinds: %q", k)
 		}
 	}
 }

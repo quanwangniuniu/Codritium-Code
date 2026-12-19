@@ -88,11 +88,15 @@ export type TextMessage = {
   streaming?: boolean;
 };
 
+// How a proposal ended: the candidate's decision, or "expired" when none
+// came before the backend's timeout.
+export type PatchOutcome = DecisionKind | "expired";
+
 export type PatchMessage = {
   kind: "patch";
   id: string;
   pending: PendingPatch;
-  resolved?: { kind: "approve" | "modify" | "reject" };
+  resolved?: { kind: PatchOutcome };
   toolResult?: ToolResultInfo;
 };
 

@@ -121,6 +121,17 @@ export function useSessionEvents({
           }));
           break;
         }
+        case "decision_timed_out": {
+          // The backend gave up waiting; a decision sent now would be refused.
+          const id = String(env.payload.tool_use_id ?? "");
+          openEdits.current.delete(id);
+          onDecided(id);
+          setSession((prev) => ({
+            ...prev,
+            messages: markPatchResolved(prev.messages, id, "expired"),
+          }));
+          break;
+        }
         case "turn_completed": {
           if (streamingAssistantId) {
             setSession((prev) => ({

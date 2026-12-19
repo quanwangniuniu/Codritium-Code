@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   EditorPaneState,
   OpenTab,
+  PatchOutcome,
   PendingPatch,
   StreamEnvelope,
   ToolResultInfo,
@@ -182,7 +183,7 @@ export function parseToolResult(payload: Record<string, unknown>): {
 export function markPatchResolved(
   messages: ChatMessage[],
   toolUseId: string,
-  kind: "approve" | "modify" | "reject",
+  kind: PatchOutcome,
 ): ChatMessage[] {
   return messages.map((message) =>
     message.kind === "patch" && message.pending.toolUseId === toolUseId

@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
-import { Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Clock, Sparkles, X } from "lucide-react";
 import { t } from "@/shared/i18n";
 import { useLocale } from "@/shared/i18n/client";
 import { useComposer } from "../hooks/useComposer";
@@ -252,15 +252,18 @@ function PatchTimelineEntry({
 
   if (message.resolved) {
     const isReject = message.resolved.kind === "reject";
+    const isExpired = message.resolved.kind === "expired";
     const isAuto = message.pending.auto === true;
-    const Icon = isReject ? X : Check;
+    const Icon = isReject ? X : isExpired ? Clock : Check;
     const label = isAuto
       ? t("patch_label_auto")
-      : message.resolved.kind === "approve"
-        ? t("patch_label_approved")
-        : message.resolved.kind === "modify"
-          ? t("patch_label_modified")
-          : t("patch_label_rejected");
+      : isExpired
+        ? t("patch_label_expired")
+        : message.resolved.kind === "approve"
+          ? t("patch_label_approved")
+          : message.resolved.kind === "modify"
+            ? t("patch_label_modified")
+            : t("patch_label_rejected");
     return (
       <div className="mb-3.5 overflow-hidden rounded border border-ide-border bg-ide-side">
         <button
@@ -275,7 +278,7 @@ function PatchTimelineEntry({
             style={{
               color: isReject
                 ? "var(--bad)"
-                : isAuto
+                : isAuto || isExpired
                   ? "var(--text-muted)"
                   : "var(--good)",
             }}
@@ -297,7 +300,7 @@ function PatchTimelineEntry({
             className={
               isReject
                 ? "text-ide-bad"
-                : isAuto
+                : isAuto || isExpired
                   ? "text-ide-text-muted"
                   : "text-ide-good"
             }
