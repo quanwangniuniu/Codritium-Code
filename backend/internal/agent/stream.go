@@ -35,8 +35,10 @@ const streamBatch = 100
 // through TextBroadcaster, not events.Store.
 //
 // ?after=<seq> continues after the last event the client applied, so a client
-// that lost its connection gets everything it missed (COD-118). Without it the
-// stream starts from now. Reply text has no such position: every connection
+// that lost its connection gets everything it missed (COD-118). A client new to
+// the session starts after the last_seq that POST /api/sessions gave it. Without
+// ?after the stream starts from now, which is when this request arrives: later
+// than the client may have sent its first message. Reply text has no such position: every connection
 // gets the newest replies from their beginning (start), then what follows, and
 // the whole reply of any older turn whose end it is sent.
 //

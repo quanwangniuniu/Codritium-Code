@@ -4,8 +4,11 @@ const SLUG = "001-excel-date-serials-drift-around-1900-leap-year";
 const FAKE_OLLAMA = "http://localhost:11435";
 
 // Signs in a fresh account and opens a problem's workspace with its event
-// stream connected. Returns the session id.
-export async function openWorkspace(page: Page): Promise<string> {
+// stream connected, or without waiting for that. Returns the session id.
+export async function openWorkspace(
+  page: Page,
+  { connected = true } = {},
+): Promise<string> {
   await page.request.post(`${FAKE_OLLAMA}/__reset`);
   const reg = await page.request.post("/api/auth/register", {
     data: {
@@ -18,7 +21,8 @@ export async function openWorkspace(page: Page): Promise<string> {
     page.waitForResponse(
       (r) => r.url().endsWith("/api/sessions") && r.request().method() === "POST",
     ),
-    page.waitForResponse((r) => /\/api\/sessions\/[^/]+\/stream$/.test(r.url())),
+    connected &&
+      page.waitForResponse((r) => /\/api\/sessions\/[^/]+\/stream\?/.test(r.url())),
     page.goto(`/problems/${SLUG}/workspace`),
   ]);
   return ((await session.json()) as { session_id: string }).session_id;

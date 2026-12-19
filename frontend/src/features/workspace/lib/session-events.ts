@@ -25,7 +25,8 @@ export function lastAppliedSeq(
   return cursor?.sessionId === sessionId ? cursor.seq : undefined;
 }
 
-// The stream starts from this seq. Where we already are wins.
+// A backend session was opened whose newest event is `seq`. A state that has
+// followed the session before goes on from where it is; a new one starts here.
 export function startFrom(
   session: ProblemSession,
   sessionId: string,

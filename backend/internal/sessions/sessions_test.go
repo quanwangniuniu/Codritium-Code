@@ -5,7 +5,10 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"codritium/backend/internal/auth"
+	"codritium/backend/internal/events"
 	"codritium/backend/internal/platform/testutil"
 	"codritium/backend/internal/problems"
 )
@@ -18,7 +21,10 @@ func handler(t *testing.T) (Handler, string) {
 		`SELECT slug FROM problems WHERE status = 'published' ORDER BY slug LIMIT 1`).Scan(&slug); err != nil {
 		t.Skipf("needs a seeded problem: %v", err)
 	}
-	return Handler{Store: Store{Pool: pool}, Problems: problems.Store{Pool: pool}, MaxQueuedTurns: 7}, slug
+	return Handler{
+		Store: Store{Pool: pool}, Problems: problems.Store{Pool: pool},
+		Events: events.NewStore(pool), MaxQueuedTurns: 7,
+	}, slug
 }
 
 func start(t *testing.T, h Handler, u *auth.User, body string) (*startResponse, int) {
@@ -67,6 +73,32 @@ func TestStart_ReuseForceNewAndIsolation(t *testing.T) {
 	b1, _ := start(t, h, bob, body)
 	if !b1.Created || b1.SessionID == a1.SessionID {
 		t.Fatalf("bob reused alice's session: %+v", b1)
+	}
+}
+
+// Where an editor that is new to the session starts its event stream.
+func TestStart_SaysWhereTheEventsAre(t *testing.T) {
+	h, slug := handler(t)
+	u := testutil.NewUser(t, h.Store.Pool, "user")
+	body := `{"challenge_slug":"` + slug + `"}`
+
+	first, _ := start(t, h, u, body)
+	if !first.Created || first.LastSeq != 0 {
+		t.Fatalf("new session: %+v", first)
+	}
+	var last events.Envelope
+	for turn := 1; turn <= 2; turn++ {
+		var err error
+		last, err = h.Events.Append(context.Background(), uuid.MustParse(first.SessionID), events.TurnCompleted{TurnIndex: turn})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if again, _ := start(t, h, u, body); again.Created || again.LastSeq != last.Seq {
+		t.Fatalf("resumed session: %+v, want last_seq %d", again, last.Seq)
+	}
+	if fresh, _ := start(t, h, u, `{"challenge_slug":"`+slug+`","force_new":true}`); fresh.LastSeq != 0 {
+		t.Fatalf("another new session: %+v", fresh)
 	}
 }
 

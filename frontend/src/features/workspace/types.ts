@@ -129,7 +129,6 @@ export interface StreamEnvelope {
 
 // The stream has sent everything that happened before it connected ("ready").
 export interface StreamReady {
-  seq: number;
   // Turns that are running or waiting on the backend.
   open_turns: number[];
 }

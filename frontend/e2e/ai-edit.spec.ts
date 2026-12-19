@@ -36,7 +36,7 @@ test("approved AI edits reach the editor, the backend and the submission", async
     page.waitForResponse(
       (r) => r.url().endsWith("/api/sessions") && r.request().method() === "POST",
     ),
-    page.waitForResponse((r) => /\/api\/sessions\/[^/]+\/stream$/.test(r.url())),
+    page.waitForResponse((r) => /\/api\/sessions\/[^/]+\/stream\?/.test(r.url())),
     page.goto(`/problems/${SLUG}/workspace`),
   ]);
   expect(session.ok()).toBeTruthy();

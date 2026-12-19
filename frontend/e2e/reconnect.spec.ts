@@ -296,3 +296,80 @@ test.describe("a reply the page was closed on", () => {
     await expectNextMessageWorks(page);
   });
 });
+
+// Messages can be sent as soon as the session is open, which can be well
+// before its event stream is connected for the first time.
+test.describe("a message sent before the first connection", () => {
+  // Lets the stream connect only once the test says so.
+  const slowly = async (page: Page) => {
+    let connect = () => {};
+    const gate = new Promise<void>((resolve) => (connect = resolve));
+    await page.route(/\/api\/sessions\/[^/]+\/stream/, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    return () => connect();
+  };
+  const atTheSecondTry = async (page: Page) => {
+    const line = await streamLine(page);
+    line.cut();
+    return line.restore;
+  };
+
+  for (const [how, holdBack] of [
+    ["is slow", slowly],
+    ["fails at first", atTheSecondTry],
+  ] as const) {
+    test(`is answered and done when it ${how}`, async ({ page }) => {
+      const connect = await holdBack(page);
+      await openWorkspace(page, { connected: false });
+      expect((await send(page, "hello")).status()).toBe(202);
+      await page.waitForTimeout(500); // the AI is done by now
+      connect();
+
+      await expect(page.getByText("Okay.")).toHaveCount(1);
+      await expect(page.getByPlaceholder("Ask AI…", { exact: true })).toBeVisible();
+      await expect(page.getByText("Interrupted by an error")).toHaveCount(0);
+      await send(page, "hello again");
+      await expect(page.getByText("Okay.")).toHaveCount(2);
+    });
+
+    test(`shows its proposal when it ${how}`, async ({ page }) => {
+      const connect = await holdBack(page);
+      await openWorkspace(page, { connected: false });
+      expect((await send(page, "E2E_EDIT please fix it")).status()).toBe(202);
+      await page.waitForTimeout(500);
+      connect();
+
+      await button(page, "Approve").click();
+      await expect(page.getByRole("button", { name: `FileEdit ${NEW_PATH} Pending` })).toBeVisible();
+      await openFile(page, EDIT_PATH);
+      await expect(editorLine(page, EDIT_MARKER)).toBeVisible();
+    });
+  }
+
+  test("is done in an older session too, without its old events", async ({ page, browser }) => {
+    await openWorkspace(page);
+    const workspace = page.url();
+    await send(page, "E2E_EDIT please fix it");
+    await button(page, "Stop").click();
+    await expect(page.getByText("Cancelled", { exact: true })).toHaveCount(1);
+
+    // Another browser of the same user: it knows nothing of the session.
+    const { cookies } = await page.context().storageState();
+    const context = await browser.newContext({ storageState: { cookies, origins: [] } });
+    const other = await context.newPage();
+    const connect = await slowly(other);
+    const opened = other.waitForResponse((r) => r.url().endsWith("/api/sessions"));
+    await other.goto(workspace);
+    expect(((await (await opened).json()) as { created: boolean }).created).toBe(false);
+    expect((await send(other, "hello")).status()).toBe(202);
+    await other.waitForTimeout(500);
+    connect();
+
+    await expect(other.getByText("Okay.")).toBeVisible();
+    await expect(other.getByPlaceholder("Ask AI…", { exact: true })).toBeVisible();
+    await expect(other.getByText("Cancelled", { exact: true })).toHaveCount(0);
+    await context.close();
+  });
+});

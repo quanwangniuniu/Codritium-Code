@@ -15,7 +15,6 @@ import {
   applyEnvelope,
   isApplied,
   lastAppliedSeq,
-  startFrom,
 } from "@/features/workspace/lib/session-events";
 import type { ProblemSession } from "@/features/workspace/lib/session-store";
 import {
@@ -200,8 +199,7 @@ export function useSessionEvents({
   );
 
   const onReady = useCallback(
-    ({ seq, open_turns }: StreamReady) => {
-      if (sessionId) setSession((prev) => startFrom(prev, sessionId, seq));
+    ({ open_turns }: StreamReady) => {
       // We have every event there is. A turn that was ours before we connected
       // and still has no end must be open on the backend; otherwise a restart
       // of the backend killed it, and no end will ever come. (One accepted
@@ -214,7 +212,7 @@ export function useSessionEvents({
       finishTurn(tracker.abandon());
       show(tracker);
     },
-    [sessionId, setSession, finishTurn, show],
+    [finishTurn, show],
   );
 
   const streamOpts = useMemo(

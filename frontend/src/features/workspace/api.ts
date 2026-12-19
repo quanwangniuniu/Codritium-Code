@@ -10,6 +10,8 @@ export type SessionResp = {
   challenge_id: string;
   // Chat messages that may wait while the AI works on another.
   max_queued_turns?: number;
+  // Seq of the session's newest event when it was opened.
+  last_seq: number;
 };
 
 export type DecisionKind = "approve" | "reject" | "modify";
@@ -103,7 +105,7 @@ export const workspaceApi = {
       },
     }),
   // after: seq of the last event applied; the stream goes on from there.
-  // Without it the stream starts from now.
+  // Without it the stream starts from whenever the backend gets the request.
   streamURL: (sessionId: string, after?: number) =>
     `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/stream` +
     (after === undefined ? "" : `?after=${after}`),
