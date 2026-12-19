@@ -1,15 +1,27 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  isQueueFull,
+  returnToInput,
+  type SendOutcome,
+} from "@/features/workspace/lib/message-queue";
 
 export interface ComposerOptions {
   // While busy, submitted messages are queued and sent one by one as soon
   // as busy flips back to false.
   busy: boolean;
-  onSend: (text: string) => void;
+  // Must make `busy` true right away. A message it could not send comes back
+  // here (see SendOutcome), so nothing the user wrote is lost.
+  onSend: (text: string) => Promise<SendOutcome | void>;
+  // How many messages may wait; no limit when left out.
+  maxQueued?: number;
+  // The backend has no room either: queue nothing more for now.
+  backendFull?: boolean;
   // Candidates for @file mentions.
   files?: string[];
-  // Blocks submitting (e.g. after the solution was submitted).
+  // Blocks submitting and holds the queue (e.g. after the solution was
+  // submitted, or while files are out of sync).
   disabled?: boolean;
   // Runs on every accepted submit, before send / queue.
   onSubmitted?: () => void;
@@ -21,11 +33,21 @@ const MAX_MENTION_MATCHES = 6;
 
 // Input state shared by the agent chat and the tutor: text, the send
 // queue, and @file mention autocomplete.
-export function useComposer({ busy, onSend, files, disabled, onSubmitted }: ComposerOptions) {
+export function useComposer({
+  busy,
+  onSend,
+  maxQueued,
+  backendFull = false,
+  files,
+  disabled,
+  onSubmitted,
+}: ComposerOptions) {
   const [text, setText] = useState("");
   const [queue, setQueue] = useState<string[]>([]);
+  // Messages handed to onSend and not answered yet. Each may still come back,
+  // so it keeps its place in the queue until then.
+  const [unanswered, setUnanswered] = useState(0);
   const [mention, setMention] = useState<{ query: string; start: number } | null>(null);
-  const prevBusyRef = useRef(busy);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
 
   const mentionMatches = (() => {
@@ -35,21 +57,35 @@ export function useComposer({ busy, onSend, files, disabled, onSubmitted }: Comp
   })();
   const mentionOpen = mention !== null && mentionMatches.length > 0;
 
-  // Auto-dispatch queued message when the agent transitions from
-  // busy → idle, so Enter-during-streaming behaves like a queue.
+  const queueFull =
+    busy && isQueueFull(queue.length + unanswered, maxQueued, backendFull);
+
+  const deliver = useCallback(
+    async (message: string, refused: (message: string) => void) => {
+      setUnanswered((n) => n + 1);
+      try {
+        const outcome = await onSend(message);
+        if (outcome === "held") setQueue((q) => [message, ...q]);
+        if (outcome === "refused") refused(message);
+      } finally {
+        setUnanswered((n) => n - 1);
+      }
+    },
+    [onSend],
+  );
+
+  // Send the next queued message once the AI is idle, so Enter during a turn
+  // behaves like a queue. One that could not be sent keeps its turn.
   useEffect(() => {
-    const wasBusy = prevBusyRef.current;
-    prevBusyRef.current = busy;
-    if (wasBusy && !busy && queue.length > 0) {
-      const next = queue[0];
-      setQueue((q) => q.slice(1));
-      onSend(next);
-    }
-  }, [busy, queue, onSend]);
+    if (busy || disabled || queue.length === 0) return;
+    setQueue((q) => q.slice(1));
+    void deliver(queue[0], (message) => setQueue((q) => [message, ...q]));
+  }, [busy, disabled, queue, deliver]);
 
   const submit = () => {
     const value = text.trim();
-    if (!value || disabled) return;
+    // No room: the text simply stays in the input.
+    if (!value || disabled || queueFull) return;
     setText("");
     setMention(null);
     onSubmitted?.();
@@ -57,7 +93,9 @@ export function useComposer({ busy, onSend, files, disabled, onSubmitted }: Comp
       setQueue((q) => [...q, value]);
       return;
     }
-    onSend(value);
+    void deliver(value, (message) =>
+      setText((cur) => returnToInput(message, cur)),
+    );
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -111,6 +149,7 @@ export function useComposer({ busy, onSend, files, disabled, onSubmitted }: Comp
   return {
     text,
     queue,
+    queueFull,
     mentionOpen,
     mentionMatches,
     textareaRef,

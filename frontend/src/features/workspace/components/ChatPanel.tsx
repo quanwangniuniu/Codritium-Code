@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { t } from "@/shared/i18n";
 import { useLocale } from "@/shared/i18n/client";
-import { useComposer } from "../hooks/useComposer";
+import type { Composer } from "../hooks/useComposer";
 import { ChatComposer, type TurnStop } from "./ChatComposer";
 import { PatchPreview } from "./PatchPreview";
 import type {
@@ -29,37 +29,26 @@ function isPatch(m: ChatMessage): m is PatchMessage {
 
 export function ChatPanel({
   messages,
-  onSend,
+  composer,
   busy,
   onApply,
   onPatchResolved,
   patchDrafts,
-  availableFiles,
   banner,
-  sendDisabled,
   stop,
 }: {
   messages: ChatMessage[];
-  onSend: (text: string) => void;
+  composer: Composer;
   busy: boolean;
   onApply?: (codeBlock: string) => void;
   onPatchResolved?: ResolveCallback;
   patchDrafts?: PatchDrafts;
-  availableFiles?: string[];
   // Shown above the composer (e.g. the sync conflict card).
   banner?: ReactNode;
-  // Keeps typed text but does not send it (e.g. while files are out of sync).
-  sendDisabled?: boolean;
   stop?: TurnStop;
 }) {
   useLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const composer = useComposer({
-    busy,
-    onSend,
-    files: availableFiles,
-    disabled: sendDisabled,
-  });
 
   useEffect(() => {
     if (scrollRef.current) {

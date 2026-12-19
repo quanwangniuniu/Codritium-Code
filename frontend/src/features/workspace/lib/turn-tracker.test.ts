@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createTurnTracker } from "./turn-tracker";
+import { createTurnTracker, IDLE_TURN } from "./turn-tracker";
 
 describe("turn tracker", () => {
   it("ends our turn on its turn_completed", () => {
@@ -106,6 +106,65 @@ describe("turn tracker", () => {
       turns.dispose();
       expect(turns.stopFailed(stop)).toBe(false);
       expect(turns.abandon()).toBeNull();
+    });
+  });
+
+  describe("what the chat shows", () => {
+    it("is busy from sending until the turn ends", () => {
+      const turns = createTurnTracker();
+      expect(turns.view()).toEqual(IDLE_TURN);
+      turns.sending();
+      expect(turns.view()).toMatchObject({ busy: true, canStop: false });
+      turns.completed(3); // an older turn: ours is still on its way
+      expect(turns.view().busy).toBe(true);
+      turns.accepted(4, "a4");
+      expect(turns.view()).toMatchObject({ busy: true, canStop: true });
+      turns.beginStop();
+      expect(turns.view().stopping).toBe(true);
+      turns.completed(4);
+      expect(turns.view()).toEqual(IDLE_TURN);
+    });
+
+    it("is idle again after a message that became no turn", () => {
+      const turns = createTurnTracker();
+      turns.sending();
+      turns.failed();
+      expect(turns.view()).toEqual(IDLE_TURN);
+    });
+  });
+
+  describe("a full line", () => {
+    it("waits until any turn ends", () => {
+      const turns = createTurnTracker();
+      turns.sending();
+      turns.refused();
+      expect(turns.view()).toEqual({
+        busy: true,
+        canStop: true,
+        stopping: false,
+        waitingForRoom: true,
+      });
+      turns.completed(2);
+      expect(turns.view()).toEqual(IDLE_TURN);
+    });
+
+    it("does not wait for an end that already happened", () => {
+      const turns = createTurnTracker();
+      turns.sending();
+      turns.completed(2); // arrives before the refusal does
+      turns.refused();
+      expect(turns.view()).toEqual(IDLE_TURN);
+    });
+
+    it("can stop whatever runs, or notice that nothing does", () => {
+      const turns = createTurnTracker();
+      turns.sending();
+      turns.refused();
+      const stop = turns.beginStop()!;
+      expect(stop).toEqual({ turnIndex: 0 });
+      expect(turns.stopFailed(stop)).toBe(true);
+      expect(turns.abandon()).toBeNull();
+      expect(turns.view()).toEqual(IDLE_TURN);
     });
   });
 });

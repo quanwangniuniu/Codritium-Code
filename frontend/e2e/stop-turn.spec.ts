@@ -1,24 +1,7 @@
-import { expect, test, type Page, type Route } from "@playwright/test";
+import { expect, test, type Route } from "@playwright/test";
+import { chatInput, openWorkspace } from "./workspace";
 
 // COD-118: the candidate stops the AI. The model is e2e/fake-ollama.mjs.
-const SLUG = "001-excel-date-serials-drift-around-1900-leap-year";
-const FAKE_OLLAMA = "http://localhost:11435";
-
-async function openWorkspace(page: Page) {
-  await page.request.post(`${FAKE_OLLAMA}/__reset`);
-  const reg = await page.request.post("/api/auth/register", {
-    data: {
-      email: `e2e-stop-${Date.now()}@example.test`,
-      password: `e2e-${Date.now()}-password`,
-    },
-  });
-  expect(reg.ok()).toBeTruthy();
-  await Promise.all([
-    page.waitForResponse((r) => /\/api\/sessions\/[^/]+\/stream$/.test(r.url())),
-    page.goto(`/problems/${SLUG}/workspace`),
-  ]);
-}
-
 // Stop ends a turn that is waiting for a decision, the screen says so, and the
 // next message works.
 test("the candidate can stop the AI and keep chatting", async ({ page }) => {
@@ -54,7 +37,7 @@ test("a late answer to an earlier Stop leaves the next turn alone", async ({ pag
   const reject = page.getByRole("button", { name: "Reject", exact: true });
   const confirm = page.getByRole("button", { name: "Confirm reject", exact: true });
   const approve = page.getByRole("button", { name: "Approve", exact: true });
-  const ask = page.locator("textarea").first();
+  const ask = chatInput(page);
 
   // Stop requests wait here until the test lets them go.
   const held: Route[] = [];

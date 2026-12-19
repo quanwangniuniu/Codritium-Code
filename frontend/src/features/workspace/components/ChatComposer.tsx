@@ -33,8 +33,9 @@ export function ChatComposer(props: ChatComposerProps) {
 }
 
 function AgentComposer({ composer, busy, placeholder, stop }: ChatComposerProps) {
-  const { text, queue, mentionOpen, mentionMatches, textareaRef } = composer;
+  const { text, queue, queueFull, mentionOpen, mentionMatches, textareaRef } = composer;
   const hasText = text.trim().length > 0;
+  const canSend = hasText && !queueFull;
   return (
     <form
       onSubmit={composer.handleSubmit}
@@ -53,8 +54,15 @@ function AgentComposer({ composer, busy, placeholder, stop }: ChatComposerProps)
         />
       </div>
       <div className="mt-1.5 flex items-center justify-between">
-        <span className="text-[10px] text-ide-text-muted">
-          {busy ? t("chat_enter_to_queue_hint") : t("chat_enter_to_send_hint")}
+        <span
+          role="status"
+          className={`text-[10px] ${queueFull ? "text-ide-warn" : "text-ide-text-muted"}`}
+        >
+          {queueFull
+            ? t("chat_queue_full_hint")
+            : busy
+              ? t("chat_enter_to_queue_hint")
+              : t("chat_enter_to_send_hint")}
         </span>
         <div className="flex items-center gap-1.5">
           {busy && stop && (
@@ -70,11 +78,11 @@ function AgentComposer({ composer, busy, placeholder, stop }: ChatComposerProps)
           )}
           <button
             type="submit"
-            disabled={!hasText}
+            disabled={!canSend}
             className="inline-flex items-center gap-1.5 rounded-[3px] px-3 py-1 text-[11.5px] font-semibold"
             style={{
-              background: hasText ? (busy ? "var(--bg-tab)" : "var(--accent)") : "var(--bg-tab)",
-              color: hasText ? (busy ? "var(--text)" : "#ffffff") : "var(--text-muted)",
+              background: canSend ? (busy ? "var(--bg-tab)" : "var(--accent)") : "var(--bg-tab)",
+              color: canSend ? (busy ? "var(--text)" : "#ffffff") : "var(--text-muted)",
             }}
           >
             <Send size={12} strokeWidth={1.7} />

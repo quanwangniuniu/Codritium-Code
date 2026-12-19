@@ -1,8 +1,9 @@
 // agent_turns.go — the turns a session has accepted, oldest first.
 //
 // Each chat message is one turn. Turns never overlap: they share the history
-// and the workspace, so each waits for the one before it. Stopping only ends
-// the running turn; the ones behind it still run.
+// and the workspace, so each waits for the one before it. Only MaxQueuedTurns
+// may wait at once. Stopping only ends the running turn; the ones behind it
+// still run.
 package llm
 
 import (
@@ -18,6 +19,8 @@ var (
 	errSessionClosed      = errors.New("session closed")
 )
 
+const defaultMaxQueuedTurns = 3
+
 type turn struct {
 	index  int
 	ctx    context.Context
@@ -28,11 +31,14 @@ type turn struct {
 
 // admitTurn puts a turn at the end of the line. It must be ended with endTurn.
 func (a *Agent) admitTurn(ctx context.Context, index int) *turn {
-	t := &turn{index: index, done: make(chan struct{})}
-	t.ctx, t.cancel = context.WithCancelCause(ctx)
-
 	a.turnsMu.Lock()
 	defer a.turnsMu.Unlock()
+	return a.admitLocked(ctx, index)
+}
+
+func (a *Agent) admitLocked(ctx context.Context, index int) *turn {
+	t := &turn{index: index, done: make(chan struct{})}
+	t.ctx, t.cancel = context.WithCancelCause(ctx)
 	if n := len(a.turns); n > 0 {
 		t.prev = a.turns[n-1].done
 	}
@@ -60,11 +66,53 @@ func (a *Agent) endTurn(t *turn) {
 	close(t.done)
 }
 
-// StartTurn accepts one user message and runs it in the background, detached
-// from the request that sent it. The turn can be stopped as soon as StartTurn
-// returns.
-func (a *Agent) StartTurn(sessionID uuid.UUID, turnIndex int, userMsg string) {
-	t := a.admitTurn(context.Background(), turnIndex)
+// maxQueuedTurns is how many turns may wait behind the running one.
+func (a *Agent) maxQueuedTurns() int {
+	if a.MaxQueuedTurns <= 0 {
+		return defaultMaxQueuedTurns
+	}
+	return a.MaxQueuedTurns
+}
+
+// TurnSlot is a place in the line for one message, claimed before anything
+// else is changed for it. Release gives it back unless Start used it.
+type TurnSlot struct {
+	agent *Agent
+	done  bool // used or given back; guarded by agent.turnsMu
+}
+
+// ReserveTurn claims a place for one more message. ok is false when a turn is
+// running and MaxQueuedTurns already wait behind it.
+func (a *Agent) ReserveTurn() (slot *TurnSlot, ok bool) {
+	a.turnsMu.Lock()
+	defer a.turnsMu.Unlock()
+	if len(a.turns)+a.reserved > a.maxQueuedTurns() {
+		return nil, false
+	}
+	a.reserved++
+	return &TurnSlot{agent: a}, true
+}
+
+// Release gives the place back. It does nothing after Start.
+func (s *TurnSlot) Release() {
+	s.agent.turnsMu.Lock()
+	defer s.agent.turnsMu.Unlock()
+	if !s.done {
+		s.done = true
+		s.agent.reserved--
+	}
+}
+
+// Start runs the message as a turn in the background, detached from the
+// request that sent it. The turn can be stopped as soon as Start returns.
+// Call it at most once, and not after Release.
+func (s *TurnSlot) Start(sessionID uuid.UUID, turnIndex int, userMsg string) {
+	a := s.agent
+	a.turnsMu.Lock()
+	s.done = true
+	a.reserved--
+	t := a.admitLocked(context.Background(), turnIndex)
+	a.turnsMu.Unlock()
 	go func() { _, _ = a.runTurn(t, sessionID, userMsg) }()
 }
 

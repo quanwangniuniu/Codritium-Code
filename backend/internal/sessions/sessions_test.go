@@ -18,7 +18,7 @@ func handler(t *testing.T) (Handler, string) {
 		`SELECT slug FROM problems WHERE status = 'published' ORDER BY slug LIMIT 1`).Scan(&slug); err != nil {
 		t.Skipf("needs a seeded problem: %v", err)
 	}
-	return Handler{Store: Store{Pool: pool}, Problems: problems.Store{Pool: pool}}, slug
+	return Handler{Store: Store{Pool: pool}, Problems: problems.Store{Pool: pool}, MaxQueuedTurns: 7}, slug
 }
 
 func start(t *testing.T, h Handler, u *auth.User, body string) (*startResponse, int) {
@@ -55,6 +55,10 @@ func TestStart_ReuseForceNewAndIsolation(t *testing.T) {
 	a2, _ := start(t, h, alice, body)
 	if !a1.Created || a2.Created || a1.SessionID != a2.SessionID {
 		t.Fatalf("reuse: first=%+v second=%+v", a1, a2)
+	}
+	// New and resumed sessions both tell the editor how many may wait.
+	if a1.MaxQueuedTurns != 7 || a2.MaxQueuedTurns != 7 {
+		t.Fatalf("max_queued_turns: new=%d resumed=%d, want 7", a1.MaxQueuedTurns, a2.MaxQueuedTurns)
 	}
 	a3, _ := start(t, h, alice, `{"challenge_slug":"`+slug+`","force_new":true}`)
 	if !a3.Created || a3.SessionID == a1.SessionID {

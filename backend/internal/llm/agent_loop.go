@@ -51,14 +51,16 @@ type Agent struct {
 	MaxFileReads    int           // per-turn FileRead guard; default 12 if zero
 	MaxOutputTokens int           // per-model-call output limit; default 1024 if zero
 	DecisionTimeout time.Duration // how long a proposal waits for the candidate; default 10m if zero
+	MaxQueuedTurns  int           // turns that may wait behind the running one; default 3 if zero
 	Context         *ContextManager
 
 	// running history (carried across turns within the session)
 	messages []Message
 
-	turnsMu sync.Mutex
-	turns   []*turn // accepted turns, oldest (the running one) first
-	closed  bool    // set by Close
+	turnsMu  sync.Mutex
+	turns    []*turn // accepted turns, oldest (the running one) first
+	reserved int     // places claimed by ReserveTurn and not used yet
+	closed   bool    // set by Close
 }
 
 // contextManager returns the session context manager, creating it lazily

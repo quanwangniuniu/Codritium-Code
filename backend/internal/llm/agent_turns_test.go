@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -18,6 +19,17 @@ import (
 // seconds, finished tool calls stay, and the record says who ended it.
 
 const stopLimit = 5 * time.Second
+
+// startTurn sends one message the way the chat handler does.
+func startTurn(t *testing.T, a *Agent, sid uuid.UUID, index int, msg string) {
+	t.Helper()
+	slot, ok := a.ReserveTurn()
+	if !ok {
+		t.Fatalf("no place in the line for turn %d", index)
+	}
+	defer slot.Release()
+	slot.Start(sid, index, msg)
+}
 
 func waitTurns(t *testing.T, pool *pgxpool.Pool, sid uuid.UUID, n int, limit time.Duration) []map[string]any {
 	t.Helper()
@@ -39,8 +51,8 @@ func TestStopTurn_KeepsFinishedCallsCancelsTheRestAndRunsTheNextTurn(t *testing.
 	sid := newTestSession(t, pool)
 	a := newTurnEndAgent(pool, twoEdits(), says("Back to work."))
 
-	a.StartTurn(sid, 1, "edit both")
-	a.StartTurn(sid, 2, "and then?")
+	startTurn(t, a, sid, 1, "edit both")
+	startTurn(t, a, sid, 2, "and then?")
 	waitPending(t, a.Waiter, sid, "tu-1")
 	a.Waiter.Notify(DecisionKey(sid, "tu-1"), Decision{Kind: "approve"})
 	waitPending(t, a.Waiter, sid, "tu-2")
@@ -86,7 +98,7 @@ func TestStopTurn_WhileTheModelIsStreaming(t *testing.T) {
 	a := newTurnEndAgent(pool)
 	a.Stream = NewOllamaStream(model.URL, "fake", time.Minute)
 
-	a.StartTurn(sid, 1, "explain")
+	startTurn(t, a, sid, 1, "explain")
 	<-streaming
 	if _, ok := a.StopTurn(0); !ok {
 		t.Fatal("nothing to stop")
@@ -109,7 +121,7 @@ func TestStopTurn_OnlyTheTurnTheCandidateMeant(t *testing.T) {
 	if _, ok := a.StopTurn(0); ok {
 		t.Fatal("stopped a turn on an idle agent")
 	}
-	a.StartTurn(sid, 7, "edit both")
+	startTurn(t, a, sid, 7, "edit both")
 	waitPending(t, a.Waiter, sid, "tu-1")
 
 	// A late stop for turn 6 must not end turn 7.
@@ -157,12 +169,76 @@ func TestStartTurn_RunsInTheOrderAccepted(t *testing.T) {
 		scripts = append(scripts, says("ok"))
 	}
 	a := newTurnEndAgent(pool, scripts...)
+	a.MaxQueuedTurns = n
 	for i := 1; i <= n; i++ {
-		a.StartTurn(sid, i, "go")
+		startTurn(t, a, sid, i, "go")
 	}
 	for i, p := range waitTurns(t, pool, sid, n, stopLimit) {
 		if p["turn_index"] != float64(i+1) {
 			t.Fatalf("turn %v ended at position %d", p["turn_index"], i+1)
+		}
+	}
+}
+
+func TestReserveTurn_OneRunsAndAFewWait(t *testing.T) {
+	pool := newTestPool(t)
+	sid := newTestSession(t, pool)
+	a := newTurnEndAgent(pool, twoEdits(), says("2"), says("3"), says("4"), says("5"))
+	a.MaxQueuedTurns = 3
+
+	for i := 1; i <= 4; i++ { // one running, three waiting
+		startTurn(t, a, sid, i, "go")
+	}
+	if _, ok := a.ReserveTurn(); ok {
+		t.Fatal("a fourth message was allowed to wait")
+	}
+
+	// Ending the running turn lets the line move, and there is room again.
+	waitPending(t, a.Waiter, sid, "tu-1")
+	a.StopTurn(0)
+	waitTurns(t, pool, sid, 1, stopLimit)
+	deadline := time.Now().Add(stopLimit)
+	for {
+		if slot, ok := a.ReserveTurn(); ok {
+			slot.Start(sid, 5, "go")
+			slot.Release() // after Start: must not free a second place
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("no room after a turn ended")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	waitTurns(t, pool, sid, 5, stopLimit)
+	a.turnsMu.Lock()
+	defer a.turnsMu.Unlock()
+	if a.reserved != 0 {
+		t.Fatalf("%d places still claimed on an idle agent", a.reserved)
+	}
+}
+
+func TestReserveTurn_ManyAtOnceNeverExceedTheLimit(t *testing.T) {
+	a := &Agent{} // the default: one running, three waiting
+	for round := 0; round < 200; round++ {
+		var wg sync.WaitGroup
+		slots := make(chan *TurnSlot, 20)
+		for i := 0; i < 20; i++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if slot, ok := a.ReserveTurn(); ok {
+					slots <- slot
+				}
+			}()
+		}
+		wg.Wait()
+		close(slots)
+		if len(slots) != 1+defaultMaxQueuedTurns {
+			t.Fatalf("round %d: %d of 20 got a place, want %d", round, len(slots), 1+defaultMaxQueuedTurns)
+		}
+		for slot := range slots {
+			slot.Release()
+			slot.Release() // twice is harmless
 		}
 	}
 }

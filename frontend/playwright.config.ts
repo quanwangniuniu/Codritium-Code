@@ -35,6 +35,7 @@ const backendEnv: Record<string, string> = {
   CLAUDE_FALLBACK_ENABLED: "false",
   AGENT_HOST_COMMANDS: "false",
   AGENT_DECISION_TIMEOUT_SEC: "600",
+  AGENT_MAX_QUEUED_TURNS: "3",
   ANTHROPIC_API_KEY: "",
   GOOGLE_API_KEY: "",
   GOOGLE_OAUTH_CLIENT_ID: "",

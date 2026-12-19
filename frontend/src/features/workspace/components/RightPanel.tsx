@@ -5,6 +5,8 @@ import { Lightbulb, MessageSquare } from "lucide-react";
 import type { TurnStop } from "./ChatComposer";
 import { ChatPanel } from "./ChatPanel";
 import { TipsView } from "@/features/workspace/components/TipsView";
+import { useComposer } from "../hooks/useComposer";
+import type { SendOutcome } from "../lib/message-queue";
 import type { ChatMessage, PatchDrafts, ResolveCallback } from "../types";
 import { t } from "@/shared/i18n";
 
@@ -38,6 +40,8 @@ export function RightPanel({
   patchDrafts,
   chatBanner,
   chatSendDisabled,
+  chatMaxQueued,
+  chatBackendFull,
   chatStop,
 }: {
   sessionId: string | null;
@@ -45,16 +49,29 @@ export function RightPanel({
   fileContents: Record<string, string>;
   fileNames: string[];
   messages: ChatMessage[];
-  onSend: (text: string) => void;
+  onSend: (text: string) => Promise<SendOutcome>;
   busy: boolean;
   onApply?: (codeBlock: string) => void;
   onPatchResolved?: ResolveCallback;
   patchDrafts?: PatchDrafts;
   chatBanner?: ReactNode;
+  // Keeps typed and queued messages but sends none of them.
   chatSendDisabled?: boolean;
+  chatMaxQueued: number;
+  chatBackendFull: boolean;
   chatStop?: TurnStop;
 }) {
   const [active, setActive] = useState<Tab>("agent");
+  // Here and not in ChatPanel, which unmounts while the tutor tab is open:
+  // the draft and the queue must survive that, and the queue keeps moving.
+  const composer = useComposer({
+    busy,
+    onSend,
+    files: fileNames,
+    disabled: chatSendDisabled,
+    maxQueued: chatMaxQueued,
+    backendFull: chatBackendFull,
+  });
   // Tutor tab starts highlighted when the session opens. The 5-minute idle
   // detector is retired (interv2 #9); a single dot fades the first time
   // the candidate visits the tab, and the localStorage flag preserves the
@@ -126,15 +143,13 @@ export function RightPanel({
         <div className="flex min-h-0 flex-1 flex-col">
           <ChatPanel
             messages={messages}
-            onSend={onSend}
+            composer={composer}
             busy={busy}
             onApply={onApply}
             onPatchResolved={onPatchResolved}
             patchDrafts={patchDrafts}
             banner={chatBanner}
-            sendDisabled={chatSendDisabled}
             stop={chatStop}
-            availableFiles={fileNames}
           />
         </div>
       ) : (

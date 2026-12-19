@@ -17,15 +17,41 @@ export interface StopRequest {
   turnIndex: number;
 }
 
+// What the chat shows.
+export interface TurnView {
+  // Our message is on its way, its turn runs, or we wait for room.
+  busy: boolean;
+  // Something we know of is running that Stop can end.
+  canStop: boolean;
+  stopping: boolean;
+  // The backend refused our message: too many are waiting. Ends as soon as
+  // any turn of the session does.
+  waitingForRoom: boolean;
+}
+
+export const IDLE_TURN: TurnView = {
+  busy: false,
+  canStop: false,
+  stopping: false,
+  waitingForRoom: false,
+};
+
 export interface TurnTracker {
+  view: () => TurnView;
+  // Our message is being sent; accepted, refused or failed follows.
+  sending: () => void;
   // The backend accepted our message as this turn.
   accepted: (turnIndex: number, messageId: string) => EndedTurn | null;
+  // The backend had no room for our message.
+  refused: () => void;
+  // Our message did not become a turn for another reason.
+  failed: () => void;
   // turn_interrupted; its turn_completed follows.
   interrupted: (turnIndex: number, cause: InterruptCause) => void;
   // turn_completed. Returns our turn when this ends it.
   completed: (turnIndex: number) => EndedTurn | null;
-  // Stop was pressed. Null when there is no turn of ours to stop, or a stop
-  // is already on its way.
+  // Stop was pressed. Null when there is nothing to stop, or a stop is already
+  // on its way.
   beginStop: () => StopRequest | null;
   // The stop was refused or never arrived. False when that no longer matters:
   // a turn ended since, or the session changed. Then nothing may be updated.
@@ -38,37 +64,63 @@ export interface TurnTracker {
 
 export function createTurnTracker(): TurnTracker {
   let active: { index: number; messageId: string } | null = null;
+  let inFlight = false;
+  let waitingForRoom = false;
   let stop: StopRequest | null = null;
   let lastCompleted = 0;
+  let completedSinceSend = false;
   const causes = new Map<number, InterruptCause>();
 
   const end = (): EndedTurn | null => {
+    stop = null;
+    waitingForRoom = false;
     if (!active) return null;
     const { index, messageId } = active;
     const cause = causes.get(index);
     active = null;
-    stop = null;
     causes.clear();
     return cause ? { messageId, interrupted: cause } : { messageId };
   };
 
   return {
+    view: () => ({
+      busy: inFlight || active !== null || waitingForRoom,
+      canStop: active !== null || waitingForRoom,
+      stopping: stop !== null,
+      waitingForRoom,
+    }),
+    sending: () => {
+      inFlight = true;
+      completedSinceSend = false;
+    },
     accepted: (index, messageId) => {
+      inFlight = false;
       active = { index, messageId };
       return lastCompleted >= index ? end() : null;
+    },
+    refused: () => {
+      inFlight = false;
+      // A turn that ended meanwhile may have been the last one to wait for.
+      waitingForRoom = !completedSinceSend;
+    },
+    failed: () => {
+      inFlight = false;
     },
     interrupted: (index, cause) => {
       causes.set(index, cause);
     },
     completed: (index) => {
       lastCompleted = Math.max(lastCompleted, index);
+      completedSinceSend = true;
+      waitingForRoom = false;
       // Also when an older turn ahead of ours ended: ours can be stopped next.
       stop = null;
       return active && index >= active.index ? end() : null;
     },
     beginStop: () => {
-      if (!active || stop) return null;
-      stop = { turnIndex: active.index };
+      if (stop || (!active && !waitingForRoom)) return null;
+      // 0: whatever runs. We only know that it is ahead of our message.
+      stop = { turnIndex: active?.index ?? 0 };
       return stop;
     },
     stopFailed: (request) => {
@@ -80,6 +132,8 @@ export function createTurnTracker(): TurnTracker {
     dispose: () => {
       active = null;
       stop = null;
+      inFlight = false;
+      waitingForRoom = false;
     },
   };
 }

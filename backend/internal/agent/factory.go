@@ -47,6 +47,12 @@ func (g graderSandboxRunner) RunPytest(ctx context.Context, files map[string]str
 	}, nil
 }
 
+// Limits bound how long and how much one session's agent may hold up.
+type Limits struct {
+	DecisionTimeout time.Duration // a proposal waiting for the candidate
+	MaxQueuedTurns  int           // messages waiting behind the running one
+}
+
 // buildAgentFactory returns the closure the AgentRegistry uses to
 // construct a fresh Agent the first time a candidate hits agent chat on
 // a session. Loads the challenge's README / starter files / hidden
@@ -56,7 +62,7 @@ func (g graderSandboxRunner) RunPytest(ctx context.Context, files map[string]str
 // NewFactory builds the AgentRegistry factory: a fresh Agent per session,
 // with the problem's starter files as its workspace and the hidden test
 // protected by deny rules.
-func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, sandbox grader.Sandbox, tools llm.Registry, decisionTimeout time.Duration) llm.AgentFactory {
+func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, sandbox grader.Sandbox, tools llm.Registry, limits Limits) llm.AgentFactory {
 	return func(ctx context.Context, sessionID uuid.UUID, slug string) (*llm.Agent, error) {
 		prob, err := problemStore.Get(ctx, slug)
 		if err != nil {
@@ -85,7 +91,8 @@ func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *
 			Sandbox:         graderSandboxRunner{sandbox: sandbox},
 			TmpFS:           tmpFS,
 			SystemPrompt:    systemPrompt,
-			DecisionTimeout: decisionTimeout,
+			DecisionTimeout: limits.DecisionTimeout,
+			MaxQueuedTurns:  limits.MaxQueuedTurns,
 			Deny: []llm.DenyRule{
 				{Tool: "FileEdit", PathPattern: hiddenTestFile, Reason: "hidden test file is protected"},
 				{Tool: "FileRead", PathPattern: hiddenTestFile, Reason: "hidden test file is protected"},
