@@ -116,6 +116,19 @@ func (s *TurnSlot) Start(sessionID uuid.UUID, turnIndex int, userMsg string) {
 	go func() { _, _ = a.runTurn(t, sessionID, userMsg) }()
 }
 
+// OpenTurns returns the indexes of the turns that were accepted and have not
+// ended, oldest (the running one) first. A turn leaves the list only after its
+// turn_completed was recorded.
+func (a *Agent) OpenTurns() []int {
+	a.turnsMu.Lock()
+	defer a.turnsMu.Unlock()
+	open := make([]int, 0, len(a.turns))
+	for _, t := range a.turns {
+		open = append(open, t.index)
+	}
+	return open
+}
+
 // StopTurn stops the running turn for the candidate and returns its index.
 // upTo is the newest turn the candidate knew about: a turn that started after
 // they pressed stop is left alone. Zero means any turn. ok is false when there

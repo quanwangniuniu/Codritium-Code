@@ -21,6 +21,7 @@ import type { ProblemSession } from "@/features/workspace/lib/session-store";
 import {
   editedSinceApproval,
   isFileEdit,
+  openReply,
   parseToolResult,
   patchFromProposal,
   updateTextMessage,
@@ -30,6 +31,7 @@ import type {
   PendingPatch,
   ReplyChunk,
   StreamEnvelope,
+  StreamReady,
 } from "@/features/workspace/types";
 import { t } from "@/shared/i18n";
 import { toast } from "@/shared/lib/toast";
@@ -82,12 +84,18 @@ export function useSessionEvents({
     if (tracker === turns.current) setTurn(tracker.view());
   }, []);
   useEffect(() => {
-    // Turn numbers start over in another session.
-    const tracker = createTurnTracker();
+    // Turn numbers start over in another session. In this one, a reply may
+    // still be open from before the page was refreshed.
+    const session = readSession();
+    const tracker = createTurnTracker(
+      session && sessionId ? openReply(session, sessionId) : null,
+    );
     turns.current = tracker;
     show(tracker);
     return () => tracker.dispose();
-  }, [sessionId, show]);
+  }, [sessionId, readSession, show]);
+  // Our turn when the stream last connected.
+  const turnAtConnect = useRef<number | undefined>(undefined);
   // Paths a tool_result updated since the last chat request went out.
   const newerPaths = useRef(new Set<string>());
 
@@ -191,21 +199,38 @@ export function useSessionEvents({
     [showReply],
   );
 
+  const onReady = useCallback(
+    ({ seq, open_turns }: StreamReady) => {
+      if (sessionId) setSession((prev) => startFrom(prev, sessionId, seq));
+      // We have every event there is. A turn that was ours before we connected
+      // and still has no end must be open on the backend; otherwise a restart
+      // of the backend killed it, and no end will ever come. (One accepted
+      // since may only be too new for the list.)
+      const tracker = turns.current;
+      const turn = tracker.activeTurn();
+      if (turn === undefined || turn !== turnAtConnect.current) return;
+      if (open_turns.includes(turn)) return;
+      tracker.interrupted(turn, "error");
+      finishTurn(tracker.abandon());
+      show(tracker);
+    },
+    [sessionId, setSession, finishTurn, show],
+  );
+
   const streamOpts = useMemo(
     () => ({
-      lastSeq: () => {
+      onConnect: () => {
+        turnAtConnect.current = turns.current.activeTurn();
         const session = readSession();
         return session && sessionId
           ? lastAppliedSeq(session, sessionId)
           : undefined;
       },
-      onReady: (seq: number) => {
-        if (sessionId) setSession((prev) => startFrom(prev, sessionId, seq));
-      },
+      onReady,
       onEnvelope,
       onReplyText,
     }),
-    [sessionId, readSession, setSession, onEnvelope, onReplyText],
+    [sessionId, readSession, onReady, onEnvelope, onReplyText],
   );
   useSessionStream(sessionId, streamOpts);
 
@@ -243,9 +268,14 @@ export function useSessionEvents({
       );
       const missing = res.missing_files ?? [];
       const newer = new Set(newerPaths.current);
-      setSession((prev) =>
-        applyChatSync(prev, sessionId, res.hashes, missing, newer),
-      );
+      const turn = { sessionId, index: res.turn_index };
+      setSession((prev) => ({
+        ...applyChatSync(prev, sessionId, res.hashes, missing, newer),
+        messages: updateTextMessage(prev.messages, assistantId, (m) => ({
+          ...m,
+          turn,
+        })),
+      }));
       const added = filesToAdd(fileContents, missing, newer).length;
       if (added > 0) {
         toast.info(t("sync_files_added", { params: { n: added } }));

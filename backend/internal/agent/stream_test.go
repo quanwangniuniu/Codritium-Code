@@ -4,8 +4,10 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -101,6 +103,7 @@ type sseMessage struct {
 		TurnIndex int            `json:"turn_index"`
 		Text      string         `json:"text"`
 		Start     bool           `json:"start"`
+		OpenTurns []int          `json:"open_turns"`
 	}
 }
 
@@ -130,7 +133,7 @@ func (c *connection) next() sseMessage {
 func (c *connection) wantReady(seq int64) {
 	c.t.Helper()
 	if m := c.next(); m.event != "ready" || m.data.Seq != seq {
-		c.t.Fatalf("first message = %s %+v, want ready at %d", m.event, m.data, seq)
+		c.t.Fatalf("got %s %+v, want ready at %d", m.event, m.data, seq)
 	}
 }
 
@@ -165,8 +168,8 @@ func TestSessionStream_ContinuesAfterTheLastSeqReceived(t *testing.T) {
 	missed := []int64{f.append(events.DecisionTimedOut{ToolUseID: "tu-1"}), f.append(events.TurnCompleted{TurnIndex: 1})}
 
 	c = f.connect(after(first))
-	c.wantReady(first)
 	c.wantEvents(missed...)
+	c.wantReady(missed[1])
 	c.wantEvents(f.append(events.TurnCompleted{TurnIndex: 2})) // and then live
 }
 
@@ -263,7 +266,6 @@ func TestSessionStream_ReplyArrivesBeforeItsTurnEnds(t *testing.T) {
 	f.handler.Events = events.NewStore(pool) // reads here, writes with f.store
 
 	c := f.connect(after(0))
-	c.wantReady(0)
 	c.wantText(1, "last words", true)
 	if m := c.next(); m.data.Kind != "turn_completed" {
 		t.Fatalf("got %s %+v, want the end of the turn", m.event, m.data)
@@ -281,8 +283,8 @@ func TestSessionStream_ReconnectingGetsTheWholeReply(t *testing.T) {
 	f.text.Publish(f.sid, 1, "two ")
 
 	c = f.connect(after(0))
-	c.wantReady(0)
 	c.wantText(1, "one two ", true)
+	c.wantReady(0)
 	f.text.Publish(f.sid, 1, "three")
 	c.wantText(1, "three", false)
 	ended := f.append(events.TurnCompleted{TurnIndex: 1})
@@ -291,7 +293,135 @@ func TestSessionStream_ReconnectingGetsTheWholeReply(t *testing.T) {
 
 	// Also when the turn ended meanwhile.
 	c = f.connect(after(ended - 1))
-	c.wantReady(ended - 1)
 	c.wantText(1, "one two three", true)
 	c.wantEvents(ended)
+	c.wantReady(ended)
+}
+
+// However many turns follow while nobody is there, and even when the server
+// was restarted: the reply of a finished turn comes with its end.
+func TestSessionStream_FinishedRepliesDoNotDependOnWhatIsInMemory(t *testing.T) {
+	const turns = 12 // AGENT_MAX_QUEUED_TURNS can be set higher than any fixed number
+	f := newStreamFixture(t)
+	scripts := [][]llm.NormalizedChunk{
+		// The first reply comes in two parts, around a tool call.
+		{
+			{Kind: "text_delta", Text: "Let me "},
+			{Kind: "text_delta", Text: "look. "},
+			{Kind: "tool_use_start", ToolUseID: "tu-1", ToolUseName: "FileRead"},
+			{Kind: "tool_use_input_delta", ToolUseID: "tu-1", InputJSONDelta: `{"path":"a.py"}`},
+			{Kind: "message_stop", StopReason: "tool_use"},
+		},
+		endTurn("It is fine."),
+	}
+	want := map[int]string{1: "Let me look. It is fine."}
+	for turn := 2; turn <= turns; turn++ {
+		want[turn] = fmt.Sprintf("reply %d", turn)
+		scripts = append(scripts, endTurn(want[turn]))
+	}
+	a := &llm.Agent{
+		Stream: &flowStream{scripts: scripts}, Events: f.store, Text: f.text,
+		Waiter: llm.NewDecisionWaiter(), Tools: llm.NewDefaultRegistry(),
+		Workspace: llm.NewWorkspace(map[string]string{"a.py": "x = 1\n"}),
+	}
+	for turn := 1; turn <= turns; turn++ {
+		if _, err := a.RunTurn(context.Background(), f.sid, turn, "hi"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	check := func(name string) {
+		t.Helper()
+		c := f.connect(after(0))
+		got := map[int]string{}
+		for ended := 0; ended < turns; {
+			m := c.next()
+			switch {
+			case m.event == "message" && m.data.Start:
+				got[m.data.TurnIndex] = m.data.Text
+			case m.event == "message":
+				got[m.data.TurnIndex] += m.data.Text
+			case m.data.Kind == "turn_completed":
+				ended++
+				if got[ended] != want[ended] {
+					t.Errorf("%s: turn %d ended with the reply at %q, want %q", name, ended, got[ended], want[ended])
+				}
+			}
+		}
+		c.close()
+	}
+	check("same server")
+	f.text = llm.NewTextBroadcaster()
+	f.handler.Text = f.text
+	check("restarted server")
+}
+
+// The transcript lacks the words a turn was writing when it was cut short. The
+// client may still show them, so it is not sent less.
+func TestSessionStream_DoesNotShortenAnInterruptedReply(t *testing.T) {
+	f := newStreamFixture(t)
+	for _, reason := range []string{"stopped", "aborted:ctx: gone"} {
+		for _, role := range []string{"user", "assistant"} {
+			if err := f.store.AppendMessage(context.Background(), f.sid, role, []byte(`[{"type":"text","text":"Let me look. "}]`)); err != nil {
+				t.Fatal(err)
+			}
+		}
+		ended := f.append(events.TurnCompleted{TurnIndex: 1, Reason: reason})
+		c := f.connect(after(ended - 1))
+		c.wantEvents(ended) // and no text before it
+		c.close()
+	}
+}
+
+func TestSessionStream_ReadyNamesTheTurnsStillOpen(t *testing.T) {
+	f := newStreamFixture(t)
+	waiter := llm.NewDecisionWaiter()
+	f.handler.Registry = llm.NewAgentRegistry(func(context.Context, uuid.UUID, string) (*llm.Agent, error) {
+		return &llm.Agent{
+			Stream: &flowStream{scripts: [][]llm.NormalizedChunk{
+				{
+					{Kind: "tool_use_start", ToolUseID: "tu-1", ToolUseName: "FileEdit"},
+					{Kind: "tool_use_input_delta", ToolUseID: "tu-1", InputJSONDelta: `{"path":"new.py","new_text":"x = 1\n"}`},
+					{Kind: "message_stop", StopReason: "tool_use"},
+				},
+				endTurn("ok"),
+			}},
+			Events: f.store, Text: f.text, Waiter: waiter,
+			Tools: llm.NewDefaultRegistry(), Workspace: llm.NewWorkspace(nil),
+		}, nil
+	})
+	openTurns := func() []int {
+		c := f.connect("")
+		defer c.close()
+		for {
+			if m := c.next(); m.event == "ready" {
+				return m.data.OpenTurns
+			}
+		}
+	}
+	if got := openTurns(); got == nil || len(got) != 0 {
+		t.Fatalf("no agent yet: open turns = %v", got)
+	}
+
+	a, err := f.handler.Registry.GetOrCreate(context.Background(), f.sid, "x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for turn := 4; turn <= 5; turn++ { // 4 waits for a decision, 5 behind it
+		slot, _ := a.ReserveTurn()
+		slot.Start(f.sid, turn, "hi")
+	}
+	if got := openTurns(); !slices.Equal(got, []int{4, 5}) {
+		t.Fatalf("open turns = %v, want 4 and 5", got)
+	}
+	if _, ok := a.StopTurn(4); !ok {
+		t.Fatal("nothing to stop")
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for len(openTurns()) > 0 {
+		if time.Now().After(deadline) {
+			t.Fatalf("still open: %v", openTurns())
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }

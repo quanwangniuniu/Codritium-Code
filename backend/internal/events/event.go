@@ -10,7 +10,11 @@
 // grader contracts; do not invent kinds at the call site.
 package events
 
-import "github.com/google/uuid"
+import (
+	"strings"
+
+	"github.com/google/uuid"
+)
 
 // Event is the contract every emitted event satisfies.
 type Event interface {
@@ -65,6 +69,11 @@ type TurnCompleted struct {
 
 func (TurnCompleted) Kind() string   { return "turn_completed" }
 func (e TurnCompleted) Payload() any { return e }
+
+// CutShort reports whether the turn may have ended in the middle of a reply.
+func (e TurnCompleted) CutShort() bool {
+	return e.Reason == "stopped" || strings.HasPrefix(e.Reason, "aborted")
+}
 
 // Causes of a TurnInterrupted.
 const (

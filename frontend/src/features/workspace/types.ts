@@ -89,6 +89,10 @@ export type TextMessage = {
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
+  // A reply of the AI: the backend turn that writes it, known once the message
+  // was accepted. Saved with the reply, so a page that comes back while the
+  // turn runs goes on filling this one.
+  turn?: { sessionId: string; index: number };
   // Set when the turn behind this reply was cut short.
   interrupted?: InterruptCause;
 };
@@ -121,6 +125,13 @@ export interface StreamEnvelope {
   kind: string;
   emitted_at: string;
   payload: Record<string, unknown>;
+}
+
+// The stream has sent everything that happened before it connected ("ready").
+export interface StreamReady {
+  seq: number;
+  // Turns that are running or waiting on the backend.
+  open_turns: number[];
 }
 
 // A piece of a turn's reply from the same stream ("message").

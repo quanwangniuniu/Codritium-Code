@@ -41,8 +41,16 @@ export const IDLE_TURN: TurnView = {
   waitingForRoom: false,
 };
 
+// A turn of ours and the assistant message it writes.
+export interface OurTurn {
+  index: number;
+  messageId: string;
+}
+
 export interface TurnTracker {
   view: () => TurnView;
+  // Our turn that runs or waits in line, if the backend has accepted one.
+  activeTurn: () => number | undefined;
   // Our message is being sent; accepted, refused or failed follows.
   sending: () => void;
   // The backend accepted our message as this turn.
@@ -75,13 +83,12 @@ export interface TurnTracker {
   dispose: () => void;
 }
 
-interface OurTurn {
-  index: number;
-  messageId: string;
-}
-
-export function createTurnTracker(): TurnTracker {
-  let active: OurTurn | null = null;
+// resumed: the turn we were waiting for when the page was left, with the text
+// its message has so far.
+export function createTurnTracker(
+  resumed: (OurTurn & { text: string }) | null = null,
+): TurnTracker {
+  let active: OurTurn | null = resumed;
   let abandoned: OurTurn | null = null;
   let inFlight = false;
   let waitingForRoom = false;
@@ -90,6 +97,7 @@ export function createTurnTracker(): TurnTracker {
   let completedSinceSend = false;
   const causes = new Map<number, InterruptCause>();
   const replies = new Map<number, string>(); // by turn, while one may be ours
+  if (resumed) replies.set(resumed.index, resumed.text);
 
   const replyOf = ({ index, messageId }: OurTurn): Reply => ({
     messageId,
@@ -127,6 +135,7 @@ export function createTurnTracker(): TurnTracker {
       stopping: stop !== null,
       waitingForRoom,
     }),
+    activeTurn: () => active?.index,
     sending: () => {
       inFlight = true;
       completedSinceSend = false;

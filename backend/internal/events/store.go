@@ -204,6 +204,30 @@ func (s *Store) Since(ctx context.Context, sessionID uuid.UUID, after int64, lim
 	return out, nil
 }
 
+// ReplyBefore is the assistant text of the turn that ended at seq, from the
+// transcript: everything the model said after the last user message before it.
+// Turns never overlap, so that is one turn's reply. Text of a model call that
+// was cut short is not in the transcript.
+func (s *Store) ReplyBefore(ctx context.Context, sessionID uuid.UUID, seq int64) (string, error) {
+	var text string
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(string_agg(block->>'text', '' ORDER BY m.seq, n), '')
+		FROM session_messages m
+		CROSS JOIN LATERAL jsonb_array_elements(m.content) WITH ORDINALITY AS b(block, n)
+		WHERE m.session_id = $1 AND m.role = 'assistant' AND block->>'type' = 'text'
+		  AND m.seq < $2
+		  AND m.seq > (
+			SELECT COALESCE(MAX(seq), 0) FROM session_messages
+			WHERE session_id = $1 AND role = 'user' AND seq < $2
+		  )`,
+		sessionID, seq,
+	).Scan(&text)
+	if err != nil {
+		return "", fmt.Errorf("read reply: %w", err)
+	}
+	return text, nil
+}
+
 // LastSeq is the seq of the session's newest event, 0 when it has none.
 func (s *Store) LastSeq(ctx context.Context, sessionID uuid.UUID) (int64, error) {
 	var seq int64

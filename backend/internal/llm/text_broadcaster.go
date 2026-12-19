@@ -1,6 +1,7 @@
 package llm
 
 import (
+	"slices"
 	"sync"
 
 	"github.com/google/uuid"
@@ -8,8 +9,10 @@ import (
 	"codritium/backend/internal/platform/wake"
 )
 
-// keptTurns is how many of a session's newest replies stay readable. More
-// than one: turns waiting in line can start while a reader is away.
+// keptTurns is how many of a session's newest replies stay in memory: enough
+// for a reader that is a little behind. It is no limit on how long a reader can
+// be away, and so need not follow AGENT_MAX_QUEUED_TURNS: the reply of a turn
+// that has ended is also in the transcript (see Kept).
 const keptTurns = 4
 
 // TextBroadcaster holds the reply text of each session's newest turns while
@@ -99,6 +102,14 @@ func (b *TextBroadcaster) Since(sessionID uuid.UUID, from TextPosition) ([]TextC
 		from = TextPosition{Turn: t.index, Read: len(t.text)}
 	}
 	return chunks, from
+}
+
+// Kept reports whether the turn's reply is here. If not, the turn said nothing
+// or enough others have followed; the transcript has the reply then.
+func (b *TextBroadcaster) Kept(sessionID uuid.UUID, turnIndex int) bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return slices.ContainsFunc(b.turns[sessionID], func(t turnText) bool { return t.index == turnIndex })
 }
 
 // Forget drops a session's text once the session is over.

@@ -15,6 +15,7 @@ import (
 	"github.com/google/uuid"
 
 	"codritium/backend/internal/auth"
+	"codritium/backend/internal/events"
 	"codritium/backend/internal/llm"
 )
 
@@ -24,9 +25,10 @@ const streamBatch = 100
 // SessionStream is GET /api/sessions/{id}/stream. It is a long-lived SSE
 // connection that pushes these SSE event types (chat_loop_skeleton §6):
 //
-//	event: ready         ← {seq}: the position this connection starts from
 //	event: agent_event   ← structured event kinds (events.KnownKinds)
 //	event: message       ← assistant text: {turn_index, text, start}
+//	event: ready         ← {seq, open_turns}: once, when the client has all
+//	                       that happened before it connected
 //
 // Frontend subscribes once per session; one EventSource handles all of
 // them. Spec §5 keeps text off session_events; the text path goes
@@ -35,7 +37,11 @@ const streamBatch = 100
 // ?after=<seq> continues after the last event the client applied, so a client
 // that lost its connection gets everything it missed (COD-118). Without it the
 // stream starts from now. Reply text has no such position: every connection
-// gets the newest replies from their beginning (start), then what follows.
+// gets the newest replies from their beginning (start), then what follows, and
+// the whole reply of any older turn whose end it is sent.
+//
+// open_turns are the turns still running or waiting. A turn the client knows
+// and that neither ended nor is open died with an earlier server process.
 //
 // Nothing is buffered here for a slow client. Both sources only say that
 // there is more; it is read when the client has taken what came before.
@@ -94,12 +100,17 @@ func (h Handler) sessionStream(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache, no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	w.WriteHeader(http.StatusOK)
-	if err := writeSSE(w, "ready", map[string]int64{"seq": after}); err != nil {
-		return
-	}
 
 	out := sessionFeed{h: h, w: w, sessionID: sessionID, seq: after}
-	send := out.sendEvents // first, what the client missed
+	// Asked before the events are read: a turn that has left the list by now
+	// has its end among them.
+	open := h.openTurns(sessionID)
+	send := func(ctx context.Context) error { // first, what the client missed
+		if err := out.sendEvents(ctx); err != nil {
+			return err
+		}
+		return writeSSE(w, "ready", streamReady{Seq: out.seq, OpenTurns: open})
+	}
 	for {
 		if err := send(r.Context()); err != nil {
 			// Closing the connection is the recovery: the client comes back
@@ -119,6 +130,20 @@ func (h Handler) sessionStream(w http.ResponseWriter, r *http.Request) {
 			send = out.sendText
 		}
 	}
+}
+
+type streamReady struct {
+	Seq       int64 `json:"seq"`
+	OpenTurns []int `json:"open_turns"`
+}
+
+func (h Handler) openTurns(sessionID uuid.UUID) []int {
+	if h.Registry != nil {
+		if a, ok := h.Registry.Get(sessionID); ok {
+			return a.OpenTurns()
+		}
+	}
+	return []int{}
 }
 
 var errBadAfter = errors.New("after is not a seq")
@@ -159,6 +184,9 @@ func (f *sessionFeed) sendEvents(ctx context.Context) error {
 			return err
 		}
 		for _, env := range batch {
+			if err := f.sendFinishedReply(ctx, env); err != nil {
+				return err
+			}
 			if err := writeSSE(f.w, "agent_event", env); err != nil {
 				return err
 			}
@@ -168,6 +196,30 @@ func (f *sessionFeed) sendEvents(ctx context.Context) error {
 			return nil
 		}
 	}
+}
+
+// sendFinishedReply writes the reply of a turn that has ended when sendText no
+// longer can: many turns followed, or the server restarted, while the client
+// was away. Not for a turn that was cut short: the transcript lacks its last
+// words, which the client may still show.
+func (f *sessionFeed) sendFinishedReply(ctx context.Context, env events.Envelope) error {
+	var turn events.TurnCompleted
+	if env.Kind != turn.Kind() || f.h.Text == nil {
+		return nil
+	}
+	if payload, ok := env.Payload.(json.RawMessage); ok {
+		if err := json.Unmarshal(payload, &turn); err != nil {
+			return fmt.Errorf("read turn_completed %d: %w", env.Seq, err)
+		}
+	}
+	if turn.CutShort() || f.h.Text.Kept(f.sessionID, turn.TurnIndex) {
+		return nil
+	}
+	text, err := f.h.Events.ReplyBefore(ctx, f.sessionID, env.Seq)
+	if err != nil || text == "" {
+		return err
+	}
+	return writeSSE(f.w, "message", llm.TextChunk{TurnIndex: turn.TurnIndex, Text: text, Start: true})
 }
 
 // sendText writes the reply text after the position.

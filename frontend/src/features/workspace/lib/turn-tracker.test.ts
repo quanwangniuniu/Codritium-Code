@@ -77,6 +77,32 @@ describe("turn tracker", () => {
     expect(turns.completed(2)).toEqual({ messageId: "a2", text: "" });
   });
 
+  describe("resumed after a refresh", () => {
+    const resumed = () =>
+      createTurnTracker({ index: 4, messageId: "a4", text: "one " });
+
+    it("waits for the same turn and fills the same message", () => {
+      const turns = resumed();
+      expect(turns.view()).toMatchObject({ busy: true, canStop: true });
+      expect(turns.activeTurn()).toBe(4);
+      expect(turns.replyText(4, "one two", true)).toEqual({ messageId: "a4", text: "one two" });
+      expect(turns.beginStop()).toEqual({ turnIndex: 4 });
+      expect(turns.completed(4)).toEqual({ messageId: "a4", text: "one two" });
+      expect(turns.view()).toEqual(IDLE_TURN);
+      expect(turns.activeTurn()).toBeUndefined();
+    });
+
+    it("keeps the text it had when none comes", () => {
+      const turns = resumed();
+      turns.interrupted(4, "candidate_stop");
+      expect(turns.completed(4)).toEqual({
+        messageId: "a4",
+        text: "one ",
+        interrupted: "candidate_stop",
+      });
+    });
+  });
+
   describe("reply text", () => {
     it("grows with our turn and ends with it", () => {
       const turns = createTurnTracker();

@@ -24,6 +24,11 @@ export async function openWorkspace(page: Page): Promise<string> {
   return ((await session.json()) as { session_id: string }).session_id;
 }
 
+// Lets the reply to E2E_PAUSE go on after its first ten words.
+export async function continueReply(page: Page) {
+  await page.request.post(`${FAKE_OLLAMA}/__continue`);
+}
+
 // The agent chat's input, idle or busy. The code editor has a hidden textarea
 // of its own, so the element type alone is not enough.
 export function chatInput(page: Page) {

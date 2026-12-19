@@ -11,6 +11,7 @@ import type {
   PatchOutcome,
   PendingPatch,
   StreamEnvelope,
+  TextMessage,
   ToolResultInfo,
 } from "../types";
 
@@ -290,6 +291,23 @@ export function cancelOpenPatches(messages: ChatMessage[]): ChatMessage[] {
       ? { ...message, resolved: { kind: "cancelled" as const } }
       : message,
   );
+}
+
+// The reply a turn of this backend session was still writing when the state was
+// saved.
+export function openReply(
+  session: ProblemSession,
+  sessionId: string,
+): { index: number; messageId: string; text: string } | null {
+  const reply = session.messages.findLast(
+    (m): m is TextMessage =>
+      m.kind !== "patch" &&
+      m.streaming === true &&
+      m.turn?.sessionId === sessionId,
+  );
+  return reply?.turn
+    ? { index: reply.turn.index, messageId: reply.id, text: reply.content }
+    : null;
 }
 
 // Applies `fn` to the text message with the given id (patch entries are

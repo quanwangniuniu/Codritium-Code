@@ -66,6 +66,9 @@ func TestTextBroadcaster_KeepsTheNewestTurnsOnly(t *testing.T) {
 	if len(chunks) != keptTurns || chunks[0].TurnIndex != 3 {
 		t.Fatalf("kept %+v", chunks)
 	}
+	if b.Kept(sid, 2) || !b.Kept(sid, 3) || b.Kept(uuid.New(), 3) {
+		t.Fatal("Kept does not match what is there")
+	}
 	if chunks, _ := b.Since(uuid.New(), TextPosition{}); len(chunks) != 0 {
 		t.Fatalf("another session got %+v", chunks)
 	}

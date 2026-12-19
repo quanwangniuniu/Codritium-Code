@@ -1,6 +1,6 @@
 import { expect, test, type Page } from "@playwright/test";
 import { streamLine } from "./relay";
-import { chatInput, openWorkspace } from "./workspace";
+import { chatInput, continueReply, openWorkspace } from "./workspace";
 
 // COD-118: the page loses its event stream while the AI works, and gets what
 // it missed when the stream is back. The model is e2e/fake-ollama.mjs.
@@ -8,8 +8,10 @@ import { chatInput, openWorkspace } from "./workspace";
 const EDIT_PATH = "excel_serial.py";
 const EDIT_MARKER = "# e2e: approved edit";
 const NEW_PATH = "test_ai.py";
-// The reply to E2E_SLOW.
-const SLOW_REPLY = Array.from({ length: 20 }, (_, i) => `w${i + 1}`).join(" ");
+// The reply to E2E_SLOW, and to E2E_PAUSE once it goes on.
+const words = (n: number) =>
+  Array.from({ length: n }, (_, i) => `w${i + 1}`).join(" ");
+const SLOW_REPLY = words(20);
 
 const button = (page: Page, name: string) =>
   page.getByRole("button", { name, exact: true });
@@ -107,6 +109,23 @@ test("Stop for a turn that already ended still gets its whole reply", async ({ p
   await expectNextMessageWorks(page);
 });
 
+test("a message sent just as the stream comes back is not given up on", async ({ page }) => {
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  line.cut();
+  // The backend has said which turns it has; ours comes after that.
+  const deliver = await line.restoreHeld();
+  expect((await send(page, "E2E_PAUSE please")).status()).toBe(202);
+  deliver();
+
+  await expect(page.getByText(/\bw10\b/)).toHaveText(words(10));
+  await expect(button(page, "Stop")).toBeVisible();
+  await expect(page.getByText("Interrupted by an error")).toHaveCount(0);
+  await continueReply(page);
+  await expect(page.getByText(/\bw20\b/)).toHaveText(SLOW_REPLY);
+  await expectNextMessageWorks(page);
+});
+
 const editorLine = (page: Page, text: string | RegExp) =>
   page.locator("[data-pane-id] .monaco-editor .view-line").filter({ hasText: text });
 
@@ -195,4 +214,85 @@ test("a page that comes back goes on where it left", async ({ page }) => {
   await expect(cancelled).toHaveCount(1);
   await expectNextMessageWorks(page);
   await expect(cancelled).toHaveCount(1);
+});
+
+// The page is closed while the AI writes; the reply goes on in the message it
+// began in.
+test.describe("a reply the page was closed on", () => {
+  const reply = (page: Page) => page.getByText(/\bw1 w2\b/);
+  const aiLabel = (page: Page) => page.getByText(/^AI\b.*/).filter({ hasNotText: "Assistant" });
+  const input = {
+    idle: (page: Page) => page.getByPlaceholder("Ask AI…", { exact: true }),
+    busy: (page: Page) => page.getByPlaceholder("AI is thinking…", { exact: true }),
+  };
+
+  async function leaveDuringReply(page: Page) {
+    await openWorkspace(page);
+    const workspace = page.url();
+    expect((await send(page, "E2E_PAUSE please")).status()).toBe(202);
+    await expect(reply(page)).toHaveText(words(10));
+    await page.goto("about:blank");
+    return () => page.goto(workspace);
+  }
+
+  async function expectWholeReplyOnce(page: Page) {
+    await expect(reply(page)).toHaveText(SLOW_REPLY); // strict: one message
+    await expect(input.idle(page)).toBeVisible();
+    await expect(aiLabel(page)).toHaveText("AI"); // no "…" left
+    await expectNextMessageWorks(page);
+    await expect(reply(page)).toHaveText(SLOW_REPLY);
+  }
+
+  test("is complete when the AI finished meanwhile", async ({ page }) => {
+    const comeBack = await leaveDuringReply(page);
+    await continueReply(page);
+    await page.waitForTimeout(1_000);
+    await comeBack();
+    await expectWholeReplyOnce(page);
+    await page.reload();
+    await expect(reply(page)).toHaveText(SLOW_REPLY);
+  });
+
+  test("goes on when the AI is still writing", async ({ page }) => {
+    const comeBack = await leaveDuringReply(page);
+    await comeBack();
+    await expect(input.busy(page)).toBeVisible();
+    await expect(reply(page)).toHaveText(words(10));
+    // Once more: coming back twice changes nothing.
+    await page.reload();
+    await expect(input.busy(page)).toBeVisible();
+    await expect(reply(page)).toHaveText(words(10));
+
+    await continueReply(page);
+    await expectWholeReplyOnce(page);
+  });
+
+  test("can be stopped after coming back", async ({ page }) => {
+    const comeBack = await leaveDuringReply(page);
+    await comeBack();
+    await button(page, "Stop").click();
+    await expect(page.getByText("Stopped by you")).toBeVisible();
+    await expect(reply(page)).toHaveText(words(10));
+    await expectNextMessageWorks(page);
+  });
+
+  test("ends when its turn is gone from the backend", async ({ page }) => {
+    const comeBack = await leaveDuringReply(page);
+    await continueReply(page);
+    await page.waitForTimeout(1_000);
+    // As after a restart of the backend: it neither runs our turn nor has an
+    // end for it.
+    await page.addInitScript(() => {
+      for (const key of Object.keys(localStorage)) {
+        if (!key.startsWith("codritium_session_")) continue;
+        const saved = JSON.parse(localStorage.getItem(key)!);
+        for (const m of saved.messages) if (m.turn) m.turn.index = 99;
+        localStorage.setItem(key, JSON.stringify(saved));
+      }
+    });
+    await comeBack();
+    await expect(page.getByText("Interrupted by an error")).toBeVisible();
+    await expect(reply(page)).toHaveText(words(10));
+    await expectNextMessageWorks(page);
+  });
 });

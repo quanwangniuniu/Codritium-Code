@@ -7,6 +7,7 @@ import {
   attachToolResult,
   cancelOpenPatches,
   markPatchResolved,
+  openReply,
   panesOf,
   parseToolPath,
   parseToolResult,
@@ -14,7 +15,7 @@ import {
   patchStats,
   updateTextMessage,
 } from "./workspace-state";
-import type { ChatMessage, StreamEnvelope } from "../types";
+import type { ChatMessage, StreamEnvelope, TextMessage } from "../types";
 
 function session(over: Partial<ProblemSession> = {}): ProblemSession {
   return {
@@ -465,5 +466,41 @@ describe("message helpers", () => {
     }));
     expect(out[1]).toMatchObject({ content: "yo", streaming: true });
     expect(out[2]).toBe(messages[2]);
+  });
+});
+
+describe("openReply", () => {
+  const reply = (id: string, over: Partial<TextMessage> = {}): TextMessage => ({
+    id,
+    role: "assistant",
+    content: id,
+    ...over,
+  });
+  const turn = (index: number, sessionId = "s1") => ({ sessionId, index });
+
+  it("finds the reply its turn was still writing", () => {
+    const messages: ChatMessage[] = [
+      reply("a1", { turn: turn(1) }),
+      { id: "u2", role: "user", content: "hi" },
+      reply("a2", { turn: turn(2), streaming: true }),
+      { kind: "patch", id: "p1", pending: patchFromProposal(
+        { session_id: "s1", seq: 1, kind: "", emitted_at: "", payload: {} }, {}) },
+    ];
+    expect(openReply(session({ messages }), "s1")).toEqual({
+      index: 2,
+      messageId: "a2",
+      text: "a2",
+    });
+  });
+
+  it("finds none when it is done, unknown or of another session", () => {
+    for (const over of [
+      { turn: turn(1) },
+      { turn: turn(1), streaming: false },
+      { streaming: true },
+      { turn: turn(1, "older session"), streaming: true },
+    ]) {
+      expect(openReply(session({ messages: [reply("a1", over)] }), "s1")).toBeNull();
+    }
   });
 });

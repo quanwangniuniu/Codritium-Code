@@ -2,22 +2,22 @@
 
 import { useEffect, useRef, useState } from "react";
 import { workspaceApi } from "@/features/workspace/api";
-import type { ReplyChunk, StreamEnvelope } from "../types";
+import type { ReplyChunk, StreamEnvelope, StreamReady } from "../types";
 
 export interface UseSessionStreamOpts {
-  // Seq of the last event the caller applied; asked for on every connect, so
-  // the stream goes on from there. Undefined: from now.
-  lastSeq: () => number | undefined;
-  // Where the backend started this connection.
-  onReady: (seq: number) => void;
+  // Called for every connection. Returns the seq of the last event the caller
+  // applied; the stream goes on from there. Undefined: from now.
+  onConnect: () => number | undefined;
+  // The caller now has everything from before this connection.
+  onReady: (ready: StreamReady) => void;
   onEnvelope: (env: StreamEnvelope) => void;
   onReplyText: (chunk: ReplyChunk) => void;
 }
 
 // useSessionStream opens a single EventSource to
 // GET /api/sessions/{id}/stream and demultiplexes its SSE event types —
-// "ready" (start position), "agent_event" (structured envelopes) and
-// "message" (assistant text). They reach the caller through callbacks so
+// "agent_event" (structured envelopes), "message" (assistant text) and
+// "ready" (caught up with the backend). They reach the caller through callbacks so
 // downstream state stays caller-owned. Auto-reconnect on error;
 // idempotent close on unmount; idle when sessionId is null.
 export function useSessionStream(
@@ -40,7 +40,7 @@ export function useSessionStream(
     const connect = () => {
       if (cancelled) return;
       const es = new EventSource(
-        workspaceApi.streamURL(sessionId, optsRef.current.lastSeq()),
+        workspaceApi.streamURL(sessionId, optsRef.current.onConnect()),
         { withCredentials: true },
       );
       esRef.current = es;
@@ -59,7 +59,7 @@ export function useSessionStream(
             console.error(`session stream: bad ${type}:`, err);
           }
         });
-      on<{ seq: number }>("ready", ({ seq }) => optsRef.current.onReady(seq));
+      on<StreamReady>("ready", (ready) => optsRef.current.onReady(ready));
       on<StreamEnvelope>("agent_event", (env) => optsRef.current.onEnvelope(env));
       on<ReplyChunk>("message", (chunk) => optsRef.current.onReplyText(chunk));
     };
