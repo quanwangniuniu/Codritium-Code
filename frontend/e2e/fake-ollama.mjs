@@ -4,6 +4,8 @@
 //   - a user message containing E2E_EDIT: two FileEdit calls, one changing
 //     excel_serial.py and one creating test_ai.py;
 //   - a user message containing E2E_READ: a FileRead of excel_serial.py;
+//   - a user message containing E2E_SLOW: "w1 w2 … w20", a word at a time
+//     over about 2.5 seconds;
 //   - a tool result: a short text reply that ends the turn.
 // Every tool result it receives is recorded; GET /__tool_results returns
 // them so the test can see what the backend workspace held, and
@@ -43,6 +45,9 @@ function reply(messages) {
         },
       ],
     };
+  }
+  if (text.includes("E2E_SLOW")) {
+    return { content: Array.from({ length: 20 }, (_, i) => `w${i + 1} `) };
   }
   if (text.includes("E2E_READ")) {
     return {
@@ -87,9 +92,14 @@ const server = http.createServer(async (req, res) => {
         toolResults.push({ tool_name: messages[i].tool_name, content: messages[i].content });
       }
     }
-    const message = { role: "assistant", ...reply(messages) };
+    const { content, tool_calls } = reply(messages);
     res.setHeader("Content-Type", "application/x-ndjson");
-    res.write(JSON.stringify({ message, done: false }) + "\n");
+    // A list of pieces is written slowly, anything else at once.
+    for (const piece of [content].flat()) {
+      const message = { role: "assistant", content: piece, tool_calls };
+      res.write(JSON.stringify({ message, done: false }) + "\n");
+      if (Array.isArray(content)) await new Promise((r) => setTimeout(r, 125));
+    }
     res.end(
       JSON.stringify({
         message: { role: "assistant", content: "" },

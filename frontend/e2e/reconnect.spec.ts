@@ -1,0 +1,198 @@
+import { expect, test, type Page } from "@playwright/test";
+import { streamLine } from "./relay";
+import { chatInput, openWorkspace } from "./workspace";
+
+// COD-118: the page loses its event stream while the AI works, and gets what
+// it missed when the stream is back. The model is e2e/fake-ollama.mjs.
+
+const EDIT_PATH = "excel_serial.py";
+const EDIT_MARKER = "# e2e: approved edit";
+const NEW_PATH = "test_ai.py";
+// The reply to E2E_SLOW.
+const SLOW_REPLY = Array.from({ length: 20 }, (_, i) => `w${i + 1}`).join(" ");
+
+const button = (page: Page, name: string) =>
+  page.getByRole("button", { name, exact: true });
+
+async function send(page: Page, text: string) {
+  const answered = page.waitForResponse(
+    (r) => r.url().endsWith("/api/agent/chat") && r.request().method() === "POST",
+  );
+  await chatInput(page).fill(text);
+  await chatInput(page).press("Enter");
+  return answered;
+}
+
+async function expectNextMessageWorks(page: Page) {
+  await expect(page.getByPlaceholder("Ask AI…", { exact: true })).toBeVisible();
+  await send(page, "hello again");
+  await expect(page.getByText("Okay.")).toBeVisible();
+}
+
+test("a turn that ended while the stream was down ends on the page too", async ({ page }) => {
+  const line = await streamLine(page);
+  const sessionId = await openWorkspace(page);
+  await send(page, "E2E_EDIT please fix it");
+  await expect(button(page, "Approve")).toBeVisible();
+
+  line.cut();
+  const stopped = await page.request.post("/api/agent/stop", {
+    data: { session_id: sessionId },
+  });
+  expect(stopped.status()).toBe(202);
+  line.restore();
+
+  await expect(page.getByText("Stopped by you")).toBeVisible();
+  await expect(page.getByText("Cancelled", { exact: true })).toHaveCount(1);
+  await expect(button(page, "Approve")).toHaveCount(0);
+  await expectNextMessageWorks(page);
+});
+
+test("a proposal made while the stream was down can be decided on", async ({ page }) => {
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  line.cut();
+  expect((await send(page, "E2E_EDIT please fix it")).status()).toBe(202);
+  await page.waitForTimeout(500);
+  await expect(button(page, "Approve")).toHaveCount(0);
+  line.restore();
+
+  for (const path of [EDIT_PATH, NEW_PATH]) {
+    await page
+      .getByRole("button", { name: `FileEdit ${path} Pending` })
+      .locator("..")
+      .getByRole("button", { name: "Approve", exact: true })
+      .click();
+  }
+  await expect(page.getByText("Done.")).toBeVisible();
+  await expect(page.getByText("Approved", { exact: true })).toHaveCount(2);
+  await expectNextMessageWorks(page);
+});
+
+for (const [when, downFor] of [
+  ["while the AI goes on writing", 0],
+  ["until the AI has finished", 3_000],
+] as const) {
+  test(`no word of a reply is lost when the stream is down ${when}`, async ({ page }) => {
+    const line = await streamLine(page);
+    await openWorkspace(page);
+    await send(page, "E2E_SLOW please");
+    await expect(page.getByText(/\bw3\b/)).toBeVisible();
+    line.cut();
+    await page.waitForTimeout(downFor);
+    line.restore();
+
+    await expect(page.getByText(/\bw20\b/)).toHaveText(SLOW_REPLY);
+    await expectNextMessageWorks(page);
+    await expect(page.getByText(/\bw20\b/)).toHaveText(SLOW_REPLY);
+  });
+}
+
+test("Stop for a turn that already ended still gets its whole reply", async ({ page }) => {
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  await send(page, "E2E_SLOW please");
+  await expect(page.getByText(/\bw3\b/)).toBeVisible();
+  line.cut();
+  await page.waitForTimeout(3_000);
+
+  // The page does not know yet that it ended; the backend does.
+  const answered = page.waitForResponse((r) => r.url().endsWith("/api/agent/stop"));
+  await button(page, "Stop").click();
+  expect((await answered).status()).toBe(409);
+  await expect(page.getByPlaceholder("Ask AI…", { exact: true })).toBeVisible();
+  line.restore();
+
+  await expect(page.getByText(/\bw20\b/)).toHaveText(SLOW_REPLY);
+  await expectNextMessageWorks(page);
+});
+
+const editorLine = (page: Page, text: string | RegExp) =>
+  page.locator("[data-pane-id] .monaco-editor .view-line").filter({ hasText: text });
+
+const openFile = (page: Page, name: string) =>
+  page
+    .getByRole("complementary")
+    .filter({ has: page.getByText("Explorer", { exact: true }) })
+    .getByRole("button", { name, exact: true })
+    .click();
+
+// Adds "# mine" to the line the AI's edit changes.
+async function typeInEditedFile(page: Page) {
+  await openFile(page, EDIT_PATH);
+  await editorLine(page, /^MIN_SERIAL\s*=\s*1$/).click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("  # mine");
+  await expect(editorLine(page, "# mine")).toBeVisible();
+}
+
+test("an approved edit that arrives late does not erase what was typed since", async ({ page }) => {
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  await send(page, "E2E_EDIT please fix it");
+  await expect(button(page, "Approve")).toBeVisible();
+
+  // The approval gets through; its result does not.
+  line.cut();
+  await button(page, "Approve").click();
+  await expect(page.getByText("Approved", { exact: true })).toBeVisible();
+  await typeInEditedFile(page);
+
+  line.restore();
+  await expect(page.getByText(/your editor keeps your version/)).toBeVisible();
+  await expect(page.getByRole("button", { name: `FileEdit ${NEW_PATH} Pending` })).toBeVisible();
+  await button(page, "Reject").click();
+  await button(page, "Confirm reject").click();
+  await expect(page.getByText("Done.")).toBeVisible();
+  await openFile(page, EDIT_PATH);
+  await expect(editorLine(page, "# mine")).toBeVisible();
+
+  // Both versions are still there to choose from.
+  expect((await send(page, "hello")).status()).toBe(409);
+  await expect(page.getByText("Files out of sync")).toBeVisible();
+  await button(page, "Use server version").click();
+  await expect(editorLine(page, EDIT_MARKER)).toBeVisible();
+  await expect(page.getByText("Okay.")).toBeVisible();
+});
+
+test("approving over edits the card warned about replaces them", async ({ page }) => {
+  await openWorkspace(page);
+  await send(page, "E2E_EDIT please fix it");
+  await expect(button(page, "Approve")).toBeVisible();
+  // After a refresh the file opens in the editor instead of the diff.
+  await page.reload();
+  await typeInEditedFile(page);
+  await expect(page.getByText(/Approving replaces your version/)).toBeVisible();
+
+  await button(page, "Approve").click();
+  await expect(page.getByRole("button", { name: `FileEdit ${NEW_PATH} Pending` })).toBeVisible();
+  await openFile(page, EDIT_PATH);
+  await expect(editorLine(page, EDIT_MARKER)).toBeVisible();
+  await expect(editorLine(page, "# mine")).toHaveCount(0);
+});
+
+test("a page that comes back goes on where it left", async ({ page }) => {
+  const sessionId = await openWorkspace(page);
+  const workspace = page.url();
+  await send(page, "E2E_EDIT please fix it");
+  await expect(button(page, "Approve")).toBeVisible();
+
+  // Closed right away; the turn ends while nobody looks.
+  await page.goto("about:blank");
+  const stopped = await page.request.post("/api/agent/stop", {
+    data: { session_id: sessionId },
+  });
+  expect(stopped.status()).toBe(202);
+  await page.goto(workspace);
+
+  const cancelled = page.getByText("Cancelled", { exact: true });
+  await expect(cancelled).toHaveCount(1);
+  await expect(button(page, "Approve")).toHaveCount(0);
+
+  // Nothing is applied a second time.
+  await page.waitForTimeout(700);
+  await page.reload();
+  await expect(cancelled).toHaveCount(1);
+  await expectNextMessageWorks(page);
+  await expect(cancelled).toHaveCount(1);
+});

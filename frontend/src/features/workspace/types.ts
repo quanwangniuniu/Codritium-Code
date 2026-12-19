@@ -65,6 +65,9 @@ export interface PatchDrafts {
   reset: (toolUseId: string) => void;
   // The editor's current copy of a file, for the before_hash check.
   editorContent: (path: string) => string | undefined;
+  // Call before sending an approval: remembers the editor's copy the user
+  // approved it over.
+  approving: (toolUseId: string) => void;
 }
 
 // Backend tool execution result. For a successful FileEdit it carries the
@@ -102,6 +105,10 @@ export type PatchMessage = {
   id: string;
   pending: PendingPatch;
   resolved?: { kind: PatchOutcome };
+  // FileEdit, from approval to result: the editor's copy of the file when the
+  // user approved. If it differs by the time the result arrives, they went on
+  // editing (see editedSinceApproval).
+  editorAtApproval?: string;
   toolResult?: ToolResultInfo;
 };
 
@@ -114,4 +121,12 @@ export interface StreamEnvelope {
   kind: string;
   emitted_at: string;
   payload: Record<string, unknown>;
+}
+
+// A piece of a turn's reply from the same stream ("message").
+export interface ReplyChunk {
+  turn_index: number;
+  text: string;
+  // The reply from its beginning; replaces what came before.
+  start?: boolean;
 }

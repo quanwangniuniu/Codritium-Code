@@ -93,7 +93,7 @@ var defaultActionRegistry = actionworkflow.NewDefaultRegistry()
 // RunTurn consumes one user message and runs the agent until either the
 // model stops asking for tools (normal exit) or a guard / failure trips
 // (max_turns / aborted). All events are written to the store; the caller
-// observes the session via events.Store.Subscribe.
+// observes the session via events.Store.Subscribe and Since.
 func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int, userMsg string) (RunResult, error) {
 	return a.runTurn(a.admitTurn(ctx, turnIndex), sessionID, userMsg)
 }
@@ -224,7 +224,7 @@ func (a *Agent) runTurn(t *turn, sessionID uuid.UUID, userMsg string) (RunResult
 		}
 
 		// 2) drain the stream into one assistant message + collected tool_uses
-		assistantMsg, pending, turnUsage, stopReason, drainErr := a.drainStream(ctx, sessionID, stream)
+		assistantMsg, pending, turnUsage, stopReason, drainErr := a.drainStream(ctx, sessionID, turnIndex, stream)
 		_ = stream.Close()
 		if drainErr != nil {
 			return a.completeAborted(ctx, sessionID, turnIndex, iter, usage, "drain: "+drainErr.Error())
@@ -240,6 +240,7 @@ func (a *Agent) runTurn(t *turn, sessionID uuid.UUID, userMsg string) (RunResult
 			if a.Text != nil {
 				a.Text.Publish(
 					sessionID,
+					turnIndex,
 					"The local model repeatedly returned an empty response. Please retry.",
 				)
 			}
@@ -370,7 +371,7 @@ type pendingToolUse struct {
 	Input map[string]any
 }
 
-func (a *Agent) drainStream(ctx context.Context, sessionID uuid.UUID, r StreamReader) (Message, []pendingToolUse, events.TokenUsage, string, error) {
+func (a *Agent) drainStream(ctx context.Context, sessionID uuid.UUID, turnIndex int, r StreamReader) (Message, []pendingToolUse, events.TokenUsage, string, error) {
 	msg := Message{Role: "assistant"}
 	var (
 		usage      events.TokenUsage
@@ -391,7 +392,7 @@ func (a *Agent) drainStream(ctx context.Context, sessionID uuid.UUID, r StreamRe
 		case "text_delta":
 			textBuf.WriteString(chunk.Text)
 			if a.Text != nil {
-				a.Text.Publish(sessionID, chunk.Text)
+				a.Text.Publish(sessionID, turnIndex, chunk.Text)
 			}
 		case "tool_use_start":
 			pb := &pendingBuilder{name: chunk.ToolUseName}

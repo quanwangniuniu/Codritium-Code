@@ -43,7 +43,7 @@ export function WorkspacePage() {
 
   const me = useRequireAuth();
   const handle = me?.handle ?? null;
-  const { session, setSession } = useProblemSession(handle, slug);
+  const { session, setSession, readSession } = useProblemSession(handle, slug);
   const { problem, sessionId, maxQueued } = useWorkspaceBootstrap(
     handle,
     slug,
@@ -91,6 +91,7 @@ export function WorkspacePage() {
     sessionId,
     fileContents,
     setSession,
+    readSession,
     onProposal: handleProposal,
     onDecided: patches.dropPending,
     onTurnEnded: patches.dropAllPending,
@@ -134,7 +135,7 @@ export function WorkspacePage() {
 
   // Built from the pending state (not the draft ref) so chat cards
   // re-render, and their +/- counts follow, whenever a draft changes.
-  const { pending: pendingPatches, resetPendingContent } = patches;
+  const { pending: pendingPatches, resetPendingContent, approving } = patches;
   const editorFiles = session?.fileContents;
   const patchDrafts = useMemo<PatchDrafts>(
     () => ({
@@ -142,8 +143,9 @@ export function WorkspacePage() {
         pendingPatches.find((p) => p.toolUseId === toolUseId)?.newContent,
       reset: resetPendingContent,
       editorContent: (path) => editorFiles?.[path],
+      approving,
     }),
-    [pendingPatches, resetPendingContent, editorFiles],
+    [pendingPatches, resetPendingContent, editorFiles, approving],
   );
 
   const { submit, submitting } = useSubmitSolution({

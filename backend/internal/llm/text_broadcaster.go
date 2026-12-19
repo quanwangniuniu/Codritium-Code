@@ -4,66 +4,106 @@ import (
 	"sync"
 
 	"github.com/google/uuid"
+
+	"codritium/backend/internal/platform/wake"
 )
 
-// TextBroadcaster is the side channel agent chat uses to push streamed
-// assistant text deltas to subscribers, bypassing the events.Store. This
-// keeps spec §5 "events ≠ transcript" honest — text never enters
-// session_events.payload — while still giving the SSE layer one place
-// to fan-out per-session text to many viewers.
+// keptTurns is how many of a session's newest replies stay readable. More
+// than one: turns waiting in line can start while a reader is away.
+const keptTurns = 4
+
+// TextBroadcaster holds the reply text of each session's newest turns while
+// the model writes it, in memory only. This keeps spec §5 "events ≠
+// transcript" honest — text never enters session_events.payload — while a
+// reader that was slow or away can still pick up every word.
 //
-// agent chat calls Publish during stream draining; the SSE handler holds
-// a Subscribe channel for the SSE message-typed event stream. A slow
-// consumer drops messages rather than block Publish.
+// Like events.Store, it only wakes readers: each keeps a TextPosition and
+// reads what came after it.
 type TextBroadcaster struct {
-	mu   sync.Mutex
-	subs sync.Map // sessionID → []chan<- string
+	readers wake.Hub
+
+	mu    sync.Mutex
+	turns map[uuid.UUID][]turnText // oldest first
+}
+
+type turnText struct {
+	index int
+	text  []byte
+}
+
+// TextPosition is how far a reader has come: bytes read of one turn's text.
+// The zero value is before everything.
+type TextPosition struct {
+	Turn int
+	Read int
+}
+
+// TextChunk is the next piece of one turn's reply.
+type TextChunk struct {
+	TurnIndex int    `json:"turn_index"`
+	Text      string `json:"text"`
+	// Start marks the beginning of the reply: it replaces whatever the
+	// reader already had of that turn.
+	Start bool `json:"start,omitempty"`
 }
 
 func NewTextBroadcaster() *TextBroadcaster {
-	return &TextBroadcaster{}
+	return &TextBroadcaster{turns: map[uuid.UUID][]turnText{}}
 }
 
-func (b *TextBroadcaster) Subscribe(sessionID uuid.UUID, ch chan<- string) (cancel func()) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	raw, _ := b.subs.LoadOrStore(sessionID, []chan<- string{})
-	list := raw.([]chan<- string)
-	list = append(list, ch)
-	b.subs.Store(sessionID, list)
-	return func() {
-		b.mu.Lock()
-		defer b.mu.Unlock()
-		raw, ok := b.subs.Load(sessionID)
-		if !ok {
-			return
-		}
-		list := raw.([]chan<- string)
-		for i, c := range list {
-			if c == ch {
-				list = append(list[:i], list[i+1:]...)
-				break
-			}
-		}
-		if len(list) == 0 {
-			b.subs.Delete(sessionID)
-		} else {
-			b.subs.Store(sessionID, list)
-		}
-	}
+// Subscribe returns a channel that is ready when the session has new text.
+func (b *TextBroadcaster) Subscribe(sessionID uuid.UUID) (woken <-chan struct{}, cancel func()) {
+	return b.readers.Subscribe(sessionID)
 }
 
-func (b *TextBroadcaster) Publish(sessionID uuid.UUID, delta string) {
-	raw, ok := b.subs.Load(sessionID)
-	if !ok {
+// Publish adds to a turn's reply. A session's turns never overlap, so a new
+// index starts the next reply.
+func (b *TextBroadcaster) Publish(sessionID uuid.UUID, turnIndex int, delta string) {
+	if delta == "" {
 		return
 	}
-	list := raw.([]chan<- string)
-	for _, ch := range list {
-		select {
-		case ch <- delta:
-		default:
-			// slow consumer — drop
+	b.mu.Lock()
+	turns := b.turns[sessionID]
+	if n := len(turns); n == 0 || turns[n-1].index != turnIndex {
+		turns = append(turns, turnText{index: turnIndex})
+		if len(turns) > keptTurns {
+			turns = append([]turnText(nil), turns[1:]...)
 		}
 	}
+	last := &turns[len(turns)-1]
+	last.text = append(last.text, delta...)
+	b.turns[sessionID] = turns
+	b.mu.Unlock()
+	b.readers.Wake(sessionID)
+}
+
+// Since returns the text after a position, and the position after that.
+func (b *TextBroadcaster) Since(sessionID uuid.UUID, from TextPosition) ([]TextChunk, TextPosition) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	var chunks []TextChunk
+	for _, t := range b.turns[sessionID] {
+		if t.index < from.Turn {
+			continue
+		}
+		read := 0
+		if t.index == from.Turn {
+			read = from.Read
+		}
+		if read == len(t.text) {
+			continue
+		}
+		chunks = append(chunks, TextChunk{
+			TurnIndex: t.index, Text: string(t.text[read:]), Start: read == 0,
+		})
+		from = TextPosition{Turn: t.index, Read: len(t.text)}
+	}
+	return chunks, from
+}
+
+// Forget drops a session's text once the session is over.
+func (b *TextBroadcaster) Forget(sessionID uuid.UUID) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	delete(b.turns, sessionID)
 }

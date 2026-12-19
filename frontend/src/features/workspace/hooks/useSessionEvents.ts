@@ -7,13 +7,20 @@ import {
   createTurnTracker,
   IDLE_TURN,
   type EndedTurn,
+  type Reply,
   type TurnTracker,
   type TurnView,
 } from "@/features/workspace/lib/turn-tracker";
 import {
-  applyToolResult,
-  cancelOpenPatches,
-  markPatchResolved,
+  applyEnvelope,
+  isApplied,
+  lastAppliedSeq,
+  startFrom,
+} from "@/features/workspace/lib/session-events";
+import type { ProblemSession } from "@/features/workspace/lib/session-store";
+import {
+  editedSinceApproval,
+  isFileEdit,
   parseToolResult,
   patchFromProposal,
   updateTextMessage,
@@ -21,6 +28,7 @@ import {
 import type {
   ChatMessage,
   PendingPatch,
+  ReplyChunk,
   StreamEnvelope,
 } from "@/features/workspace/types";
 import { t } from "@/shared/i18n";
@@ -30,7 +38,6 @@ import {
   applyChatSync,
   conflictsFromBody,
   filesToAdd,
-  recordServerHash,
   type SyncConflict,
 } from "@/features/workspace/lib/workspace-sync";
 import type { SetSessionFn } from "./useProblemSession";
@@ -40,6 +47,7 @@ interface SessionEventsOptions {
   sessionId: string | null;
   fileContents: Record<string, string>;
   setSession: SetSessionFn;
+  readSession: () => ProblemSession | null;
   onProposal: (patch: PendingPatch) => void;
   onDecided: (toolUseId: string) => void;
   // A turn ended: no proposal is waiting for a decision any more.
@@ -53,11 +61,14 @@ interface SessionEventsOptions {
 
 // Agent chat over the session SSE stream: sends a turn, streams assistant
 // text into the placeholder message, and folds tool proposals / decisions
-// / turn completion envelopes into the chat timeline.
+// / turn completion envelopes into the chat timeline. What an event changes in
+// the saved session is in lib/session-events; here is what it means for this
+// page: open decisions, the running turn, toasts.
 export function useSessionEvents({
   sessionId,
   fileContents,
   setSession,
+  readSession,
   onProposal,
   onDecided,
   onTurnEnded,
@@ -77,104 +88,77 @@ export function useSessionEvents({
     show(tracker);
     return () => tracker.dispose();
   }, [sessionId, show]);
-  // Reply that receives streamed text. A ref: a queued message is sent from an
-  // effect, and its first text can arrive before React has rendered again.
-  const streamingId = useRef<string | null>(null);
-  // FileEdit calls whose tool_result has not arrived yet; an error result
-  // for one of them is surfaced as a toast, not only inside the card.
-  const openEdits = useRef(new Set<string>());
   // Paths a tool_result updated since the last chat request went out.
   const newerPaths = useRef(new Set<string>());
+
+  const showReply = useCallback(
+    (reply: Reply | null) => {
+      if (!reply) return;
+      const { messageId, text } = reply;
+      setSession((prev) => ({
+        ...prev,
+        messages: updateTextMessage(prev.messages, messageId, (m) => ({
+          ...m,
+          content: text,
+        })),
+      }));
+    },
+    [setSession],
+  );
 
   // Closes our reply once its turn is over.
   const finishTurn = useCallback(
     (ended: EndedTurn | null) => {
       if (!ended) return;
-      const { messageId, interrupted } = ended;
+      const { messageId, text, interrupted } = ended;
       setSession((prev) => ({
         ...prev,
         messages: updateTextMessage(prev.messages, messageId, (m) => ({
           ...m,
+          content: text,
           streaming: false,
           ...(interrupted ? { interrupted } : {}),
         })),
       }));
-      if (streamingId.current === messageId) streamingId.current = null;
     },
     [setSession],
   );
 
   const onEnvelope = useCallback(
     (env: StreamEnvelope) => {
+      const before = readSession();
+      if (!before || isApplied(before, env)) return;
+      setSession((prev) => applyEnvelope(prev, env));
+
       switch (env.kind) {
         case "tool_use_proposed": {
-          const patch = patchFromProposal(env, fileContents);
-          const auto = patch.auto === true;
-          if (patch.tool === "FileEdit") openEdits.current.add(patch.toolUseId);
-          if (!auto) onProposal(patch);
-          setSession((prev) => ({
-            ...prev,
-            messages: [
-              ...prev.messages,
-              {
-                kind: "patch",
-                id: `p-${patch.toolUseId}`,
-                pending: patch,
-                ...(auto ? { resolved: { kind: "approve" as const } } : {}),
-              },
-            ],
-          }));
+          const patch = patchFromProposal(env, before.fileContents);
+          if (!patch.auto) onProposal(patch);
           break;
         }
         case "tool_result": {
           const { toolUseId, result } = parseToolResult(env.payload);
-          if (result.isError && openEdits.current.has(toolUseId)) {
-            // An approved edit the backend could not write (e.g. the file
-            // changed since the proposal): the editor keeps its copy.
-            toast.error(t("patch_apply_failed"));
-          }
-          openEdits.current.delete(toolUseId);
           const { path, afterHash } = result;
-          if (!result.isError && path && afterHash) {
+          if (result.isError) {
+            // An approved edit the backend could not write (e.g. the file
+            // changed since the proposal): the editor keeps its copy. Said
+            // in a toast, not only inside the card.
+            if (isFileEdit(before.messages, toolUseId)) {
+              toast.error(t("patch_apply_failed"));
+            }
+          } else if (path && editedSinceApproval(before, toolUseId, result)) {
+            toast.warn(t("patch_result_kept_mine", { params: { path } }));
+          } else if (path && afterHash) {
             // Newer than the hashes the pending chat response will carry.
             newerPaths.current.add(path);
           }
-          setSession((prev) => {
-            const next = applyToolResult(prev, toolUseId, result);
-            return !result.isError && path && afterHash
-              ? recordServerHash(next, env.session_id, path, afterHash)
-              : next;
-          });
           break;
         }
         case "candidate_approved":
-        case "candidate_rejected": {
-          const id = String(env.payload.tool_use_id ?? "");
-          const decisionKind =
-            env.kind === "candidate_rejected"
-              ? "reject"
-              : env.payload.modified === true
-                ? "modify"
-                : "approve";
-
-          onDecided(id);
-          setSession((prev) => ({
-            ...prev,
-            messages: markPatchResolved(prev.messages, id, decisionKind),
-          }));
+        case "candidate_rejected":
+        case "decision_timed_out": // a decision sent now would be refused
+          onDecided(String(env.payload.tool_use_id ?? ""));
           break;
-        }
-        case "decision_timed_out": {
-          // The backend gave up waiting; a decision sent now would be refused.
-          const id = String(env.payload.tool_use_id ?? "");
-          openEdits.current.delete(id);
-          onDecided(id);
-          setSession((prev) => ({
-            ...prev,
-            messages: markPatchResolved(prev.messages, id, "expired"),
-          }));
-          break;
-        }
         case "turn_interrupted": {
           turns.current.interrupted(
             Number(env.payload.turn_index),
@@ -183,12 +167,7 @@ export function useSessionEvents({
           break;
         }
         case "turn_completed": {
-          openEdits.current.clear();
           onTurnEnded();
-          setSession((prev) => ({
-            ...prev,
-            messages: cancelOpenPatches(prev.messages),
-          }));
           finishTurn(turns.current.completed(Number(env.payload.turn_index)));
           show(turns.current);
           break;
@@ -196,7 +175,7 @@ export function useSessionEvents({
       }
     },
     [
-      fileContents,
+      readSession,
       setSession,
       onProposal,
       onDecided,
@@ -206,28 +185,27 @@ export function useSessionEvents({
     ],
   );
 
-  const onTextDelta = useCallback(
-    (delta: string) => {
-      const messageId = streamingId.current;
-      if (!messageId) return;
-      setSession((prev) => ({
-        ...prev,
-        messages: updateTextMessage(
-          prev.messages,
-          messageId,
-          (m) => ({
-            ...m,
-            content: m.content + delta,
-          }),
-        ),
-      }));
-    },
-    [setSession],
+  const onReplyText = useCallback(
+    ({ turn_index, text, start }: ReplyChunk) =>
+      showReply(turns.current.replyText(turn_index, text, start === true)),
+    [showReply],
   );
 
   const streamOpts = useMemo(
-    () => ({ onEnvelope, onTextDelta }),
-    [onEnvelope, onTextDelta],
+    () => ({
+      lastSeq: () => {
+        const session = readSession();
+        return session && sessionId
+          ? lastAppliedSeq(session, sessionId)
+          : undefined;
+      },
+      onReady: (seq: number) => {
+        if (sessionId) setSession((prev) => startFrom(prev, sessionId, seq));
+      },
+      onEnvelope,
+      onReplyText,
+    }),
+    [sessionId, readSession, setSession, onEnvelope, onReplyText],
   );
   useSessionStream(sessionId, streamOpts);
 
@@ -253,7 +231,6 @@ export function useSessionEvents({
       ...prev,
       messages: [...prev.messages, userMsg, assistantMsg],
     }));
-    streamingId.current = assistantId;
     tracker.sending();
     show(tracker);
     newerPaths.current.clear();
@@ -274,6 +251,7 @@ export function useSessionEvents({
         toast.info(t("sync_files_added", { params: { n: added } }));
       }
       finishTurn(tracker.accepted(res.turn_index, assistantId));
+      showReply(tracker.reply());
       show(tracker);
       return "taken";
     } catch (e) {
@@ -290,7 +268,6 @@ export function useSessionEvents({
           (m) => m.id !== assistantId && !(unsent && m.id === userMsg.id),
         ),
       }));
-      streamingId.current = null;
       if (full) tracker.refused();
       else tracker.failed();
       show(tracker);

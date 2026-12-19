@@ -102,8 +102,11 @@ export const workspaceApi = {
         comment: opts?.comment ?? "",
       },
     }),
-  streamURL: (sessionId: string) =>
-    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/stream`,
+  // after: seq of the last event applied; the stream goes on from there.
+  // Without it the stream starts from now.
+  streamURL: (sessionId: string, after?: number) =>
+    `${API_BASE}/api/sessions/${encodeURIComponent(sessionId)}/stream` +
+    (after === undefined ? "" : `?after=${after}`),
   tipsMessages: (sessionId: string) =>
     apiRequest<{ messages: TipsMessage[] }>(
       `/api/tips/messages?session_id=${encodeURIComponent(sessionId)}`,

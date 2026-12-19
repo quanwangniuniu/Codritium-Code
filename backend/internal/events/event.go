@@ -21,8 +21,8 @@ type Event interface {
 	Payload() any
 }
 
-// Envelope is what subscribers and persistence both see — the event after
-// the store has assigned its sequence number.
+// Envelope is an event after the store has assigned its sequence number.
+// Payload is the event struct from Append, and raw JSON when read back.
 type Envelope struct {
 	SessionID uuid.UUID `json:"session_id"`
 	Seq       int64     `json:"seq"`

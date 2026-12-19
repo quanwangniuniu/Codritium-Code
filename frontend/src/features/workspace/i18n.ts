@@ -54,6 +54,7 @@ export const workspaceEn = {
   patch_reject: "Reject",
   patch_reject_confirm: "Confirm reject",
   patch_reject_reason_placeholder: "Why are you rejecting? (optional — but feedback helps the AI iterate)",
+  patch_result_kept_mine: "The approved edit to {path} was saved on the server, but you changed the file since, so your editor keeps your version. You choose between the two with your next message or when you submit.",
   patch_runcommand_warn: "Shell command — review before approving",
   patch_save_approve: "Save & approve",
   pending_label: "Pending",

@@ -5,9 +5,14 @@
 // same problem: its answer can arrive when the turn it was for is long over.
 import type { InterruptCause } from "../types";
 
-export interface EndedTurn {
-  // Assistant message the turn was streaming into.
+// Our turn's reply so far.
+export interface Reply {
+  // Assistant message the turn is streaming into.
   messageId: string;
+  text: string;
+}
+
+export interface EndedTurn extends Reply {
   interrupted?: InterruptCause;
 }
 
@@ -46,6 +51,12 @@ export interface TurnTracker {
   refused: () => void;
   // Our message did not become a turn for another reason.
   failed: () => void;
+  // More text of a turn's reply; `start` means from its beginning, replacing
+  // what came before. Returns our reply when it is ours that grew. The turn
+  // may be another tab's, or ours before we know its number.
+  replyText: (turnIndex: number, text: string, start: boolean) => Reply | null;
+  // Our running turn's reply, e.g. what arrived before it was accepted.
+  reply: () => Reply | null;
   // turn_interrupted; its turn_completed follows.
   interrupted: (turnIndex: number, cause: InterruptCause) => void;
   // turn_completed. Returns our turn when this ends it.
@@ -56,30 +67,57 @@ export interface TurnTracker {
   // The stop was refused or never arrived. False when that no longer matters:
   // a turn ended since, or the session changed. Then nothing may be updated.
   stopFailed: (request: StopRequest) => boolean;
-  // The backend says nothing is running although we still wait.
+  // The backend says nothing is running although we still wait. The turn's
+  // end, and the rest of its reply, may yet arrive: completed and replyText
+  // then still return it.
   abandon: () => EndedTurn | null;
   // The session is gone; answers still on their way are ignored.
   dispose: () => void;
 }
 
+interface OurTurn {
+  index: number;
+  messageId: string;
+}
+
 export function createTurnTracker(): TurnTracker {
-  let active: { index: number; messageId: string } | null = null;
+  let active: OurTurn | null = null;
+  let abandoned: OurTurn | null = null;
   let inFlight = false;
   let waitingForRoom = false;
   let stop: StopRequest | null = null;
   let lastCompleted = 0;
   let completedSinceSend = false;
   const causes = new Map<number, InterruptCause>();
+  const replies = new Map<number, string>(); // by turn, while one may be ours
+
+  const replyOf = ({ index, messageId }: OurTurn): Reply => ({
+    messageId,
+    text: replies.get(index) ?? "",
+  });
+
+  const endOf = (turn: OurTurn): EndedTurn => {
+    const cause = causes.get(turn.index);
+    return cause ? { ...replyOf(turn), interrupted: cause } : replyOf(turn);
+  };
 
   const end = (): EndedTurn | null => {
     stop = null;
     waitingForRoom = false;
     if (!active) return null;
-    const { index, messageId } = active;
-    const cause = causes.get(index);
+    const ended = endOf(active);
     active = null;
+    abandoned = null;
     causes.clear();
-    return cause ? { messageId, interrupted: cause } : { messageId };
+    replies.clear();
+    return ended;
+  };
+
+  // Text that was kept only because it could have been our new turn's.
+  const forgetOthersReplies = () => {
+    for (const index of replies.keys()) {
+      if (index !== abandoned?.index) replies.delete(index);
+    }
   };
 
   return {
@@ -98,13 +136,22 @@ export function createTurnTracker(): TurnTracker {
       active = { index, messageId };
       return lastCompleted >= index ? end() : null;
     },
+    replyText: (index, text, start) => {
+      const ours = [active, abandoned].find((turn) => turn?.index === index);
+      if (!ours && (active || !inFlight)) return null;
+      replies.set(index, start ? text : (replies.get(index) ?? "") + text);
+      return ours ? replyOf(ours) : null;
+    },
+    reply: () => active && replyOf(active),
     refused: () => {
       inFlight = false;
+      forgetOthersReplies();
       // A turn that ended meanwhile may have been the last one to wait for.
       waitingForRoom = !completedSinceSend;
     },
     failed: () => {
       inFlight = false;
+      forgetOthersReplies();
     },
     interrupted: (index, cause) => {
       causes.set(index, cause);
@@ -115,7 +162,11 @@ export function createTurnTracker(): TurnTracker {
       waitingForRoom = false;
       // Also when an older turn ahead of ours ended: ours can be stopped next.
       stop = null;
-      return active && index >= active.index ? end() : null;
+      if (active && index >= active.index) return end();
+      if (!abandoned || abandoned.index !== index) return null;
+      const ended = endOf(abandoned);
+      abandoned = null;
+      return ended;
     },
     beginStop: () => {
       if (stop || (!active && !waitingForRoom)) return null;
@@ -128,12 +179,21 @@ export function createTurnTracker(): TurnTracker {
       stop = null;
       return true;
     },
-    abandon: end,
+    abandon: () => {
+      stop = null;
+      waitingForRoom = false;
+      if (!active) return null;
+      abandoned = active;
+      active = null;
+      return endOf(abandoned);
+    },
     dispose: () => {
       active = null;
+      abandoned = null;
       stop = null;
       inFlight = false;
       waitingForRoom = false;
+      replies.clear();
     },
   };
 }

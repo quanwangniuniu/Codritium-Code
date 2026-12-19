@@ -2,7 +2,10 @@
 
 import { useCallback, useRef, useState } from "react";
 import type { DecisionKind } from "@/features/workspace/api";
-import { markPatchResolved } from "@/features/workspace/lib/workspace-state";
+import {
+  markPatchResolved,
+  rememberEditorCopy,
+} from "@/features/workspace/lib/workspace-state";
 import type { PendingPatch } from "@/features/workspace/types";
 import type { SetSessionFn } from "./useProblemSession";
 
@@ -62,6 +65,14 @@ export function usePendingPatches(setSession: SetSessionFn) {
     );
   }, []);
 
+  // Called before an approval is sent: its result can arrive before the
+  // answer to that request does.
+  const approving = useCallback(
+    (toolUseId: string) =>
+      setSession((prev) => rememberEditorCopy(prev, toolUseId)),
+    [setSession],
+  );
+
   // Records the user's decision. The editor is not touched here: the
   // tool_result for this call carries the file as the backend wrote it.
   const resolvePatch = useCallback(
@@ -83,6 +94,7 @@ export function usePendingPatches(setSession: SetSessionFn) {
     updatePendingContent,
     getPendingContent,
     resetPendingContent,
+    approving,
     resolvePatch,
   };
 }

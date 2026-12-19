@@ -7,6 +7,7 @@ import type {
   ChatMessage,
   EditorPaneState,
   OpenTab,
+  PatchMessage,
   PatchOutcome,
   PendingPatch,
   StreamEnvelope,
@@ -192,6 +193,62 @@ export function markPatchResolved(
   );
 }
 
+function findPatch(
+  messages: ChatMessage[],
+  toolUseId: string,
+): PatchMessage | undefined {
+  return messages.find(
+    (m): m is PatchMessage =>
+      m.kind === "patch" && m.pending.toolUseId === toolUseId,
+  );
+}
+
+export function isFileEdit(messages: ChatMessage[], toolUseId: string): boolean {
+  return findPatch(messages, toolUseId)?.pending.tool === "FileEdit";
+}
+
+// The user is about to approve this FileEdit over the editor's current copy.
+export function rememberEditorCopy(
+  session: ProblemSession,
+  toolUseId: string,
+): ProblemSession {
+  return {
+    ...session,
+    messages: session.messages.map((message) =>
+      message.kind === "patch" &&
+      message.pending.toolUseId === toolUseId &&
+      message.pending.path
+        ? {
+            ...message,
+            editorAtApproval: session.fileContents[message.pending.path] ?? "",
+          }
+        : message,
+    ),
+  };
+}
+
+// Whether the user went on editing the file after approving this edit (or,
+// when it was approved elsewhere, after it was proposed here). Its result can
+// arrive much later than the approval, when a lost connection comes back; it
+// may not erase what was typed since.
+export function editedSinceApproval(
+  session: ProblemSession,
+  toolUseId: string,
+  result: ToolResultInfo,
+): boolean {
+  if (result.isError || !result.path || result.afterContent === undefined) {
+    return false;
+  }
+  const now = session.fileContents[result.path] ?? "";
+  const card = findPatch(session.messages, toolUseId);
+  const then =
+    card?.editorAtApproval ??
+    card?.pending.oldContent ??
+    session.originalContents[result.path] ??
+    "";
+  return now !== then && now !== result.afterContent;
+}
+
 // Attaches the backend execution result to the matching tool card.
 export function attachToolResult(
   messages: ChatMessage[],
@@ -200,14 +257,15 @@ export function attachToolResult(
 ): ChatMessage[] {
   return messages.map((message) =>
     message.kind === "patch" && message.pending.toolUseId === toolUseId
-      ? { ...message, toolResult: result }
+      ? { ...message, toolResult: result, editorAtApproval: undefined }
       : message,
   );
 }
 
 // Records a backend tool result. A successful FileEdit carries the file as
-// the backend wrote it; the editor takes exactly that content, so both
-// sides hold the same file whatever was approved, modified or typed.
+// the backend wrote it; the editor takes exactly that content, so both sides
+// hold the same file. Only when the user edited the file since approving does
+// the editor keep its own; the next sync then asks which version to keep.
 export function applyToolResult(
   session: ProblemSession,
   toolUseId: string,
@@ -217,10 +275,11 @@ export function applyToolResult(
     ...session,
     messages: attachToolResult(session.messages, toolUseId, result),
   };
-  if (!result.isError && result.path && result.afterContent !== undefined) {
-    return applyFileChange(next, result.path, result.afterContent);
+  if (result.isError || !result.path || result.afterContent === undefined) {
+    return next;
   }
-  return next;
+  if (editedSinceApproval(session, toolUseId, result)) return next;
+  return applyFileChange(next, result.path, result.afterContent);
 }
 
 // A turn that ended leaves nothing to decide: whatever is still open in the
