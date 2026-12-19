@@ -2,8 +2,8 @@ import { expect, test, type Page } from "@playwright/test";
 import { ownBackend } from "./own-backend";
 import { chatInput, openWorkspace } from "./workspace";
 
-// COD-118: a proposal waits for the candidate. It survives a refresh. The model
-// is e2e/fake-ollama.mjs.
+// COD-118: a proposal waits for the candidate. It survives a refresh, and it
+// does not wait for ever. The model is e2e/fake-ollama.mjs.
 
 const EDIT_PATH = "excel_serial.py";
 const EDIT_MARKER = "# e2e: approved edit";
@@ -68,6 +68,31 @@ test("a refresh keeps the diff and the changes made to it", async ({ page }) => 
   await expect(line("approved edit and mine")).toBeVisible();
   await file(NEW_PATH).click();
   await expect(line("def test_ai_file")).toBeVisible();
+  await expectNothingLeftOpen(page);
+});
+
+test("a proposal nobody decides on runs out", async ({ page }) => {
+  await ownBackend(page, { AGENT_DECISION_TIMEOUT_SEC: "3" });
+  await openWorkspace(page);
+  await propose(page);
+  await expect(button(page, "Submit")).toBeDisabled();
+
+  await expect(label(page, "No decision (timed out)")).toBeVisible();
+  await expect(page.locator(".monaco-diff-editor")).toHaveCount(0);
+  await expectNothingLeftOpen(page);
+  await expect(label(page, "No decision (timed out)")).toHaveCount(1);
+});
+
+test("a proposal that ran out while the page was closed says so", async ({ page }) => {
+  await ownBackend(page, { AGENT_DECISION_TIMEOUT_SEC: "3" });
+  await openWorkspace(page);
+  const workspace = page.url();
+  await propose(page);
+  await page.goto("about:blank");
+  await page.waitForTimeout(4_000);
+  await page.goto(workspace);
+
+  await expect(label(page, "No decision (timed out)")).toHaveCount(1);
   await expectNothingLeftOpen(page);
 });
 
