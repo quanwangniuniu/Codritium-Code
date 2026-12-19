@@ -3,6 +3,8 @@
 // message:
 //   - a user message containing E2E_EDIT: two FileEdit calls, one changing
 //     excel_serial.py and one creating test_ai.py;
+//   - a user message containing E2E_CODE: a code block, which the chat can
+//     put into the open file;
 //   - a user message containing E2E_READ: a FileRead of excel_serial.py;
 //   - a user message containing E2E_SLOW: "w1 w2 … w20", a word at a time
 //     over about 2.5 seconds;
@@ -50,6 +52,9 @@ function reply(messages) {
         },
       ],
     };
+  }
+  if (text.includes("E2E_CODE")) {
+    return { content: "```python\nMIN_SERIAL = 1  # from the chat\n```" };
   }
   if (text.includes("E2E_SLOW")) {
     return { content: Array.from({ length: 20 }, (_, i) => `w${i + 1} `) };

@@ -13,8 +13,10 @@ import {
 } from "@/features/workspace/lib/turn-tracker";
 import {
   applyEnvelope,
+  closeLostTurns,
   isApplied,
   lastAppliedSeq,
+  turnsWithOpenProposals,
 } from "@/features/workspace/lib/session-events";
 import type { ProblemSession } from "@/features/workspace/lib/session-store";
 import {
@@ -49,10 +51,8 @@ interface SessionEventsOptions {
   fileContents: Record<string, string>;
   setSession: SetSessionFn;
   readSession: () => ProblemSession | null;
+  // The AI asks for a decision. The proposal itself is in the session.
   onProposal: (patch: PendingPatch) => void;
-  onDecided: (toolUseId: string) => void;
-  // A turn ended: no proposal is waiting for a decision any more.
-  onTurnEnded: () => void;
   // base_hashes to send for this backend session.
   getBaseHashes: (sessionId: string) => Record<string, string>;
   // The backend refused the sync (409). The message was not sent; the
@@ -64,15 +64,13 @@ interface SessionEventsOptions {
 // text into the placeholder message, and folds tool proposals / decisions
 // / turn completion envelopes into the chat timeline. What an event changes in
 // the saved session is in lib/session-events; here is what it means for this
-// page: open decisions, the running turn, toasts.
+// page: the running turn, toasts.
 export function useSessionEvents({
   sessionId,
   fileContents,
   setSession,
   readSession,
   onProposal,
-  onDecided,
-  onTurnEnded,
   getBaseHashes,
   onConflict,
 }: SessionEventsOptions) {
@@ -93,8 +91,8 @@ export function useSessionEvents({
     show(tracker);
     return () => tracker.dispose();
   }, [sessionId, readSession, show]);
-  // Our turn when the stream last connected.
-  const turnAtConnect = useRef<number | undefined>(undefined);
+  // The turns we were waiting for when the stream last connected.
+  const turnsAtConnect = useRef<number[]>([]);
   // Paths a tool_result updated since the last chat request went out.
   const newerPaths = useRef(new Set<string>());
 
@@ -161,11 +159,6 @@ export function useSessionEvents({
           }
           break;
         }
-        case "candidate_approved":
-        case "candidate_rejected":
-        case "decision_timed_out": // a decision sent now would be refused
-          onDecided(String(env.payload.tool_use_id ?? ""));
-          break;
         case "turn_interrupted": {
           turns.current.interrupted(
             Number(env.payload.turn_index),
@@ -174,7 +167,6 @@ export function useSessionEvents({
           break;
         }
         case "turn_completed": {
-          onTurnEnded();
           finishTurn(turns.current.completed(Number(env.payload.turn_index)));
           show(turns.current);
           break;
@@ -185,8 +177,6 @@ export function useSessionEvents({
       readSession,
       setSession,
       onProposal,
-      onDecided,
-      onTurnEnded,
       finishTurn,
       show,
     ],
@@ -200,29 +190,34 @@ export function useSessionEvents({
 
   const onReady = useCallback(
     ({ open_turns }: StreamReady) => {
-      // We have every event there is. A turn that was ours before we connected
-      // and still has no end must be open on the backend; otherwise a restart
-      // of the backend killed it, and no end will ever come. (One accepted
-      // since may only be too new for the list.)
+      // We have every event there is. A turn we knew before we connected and
+      // that still has no end must be open on the backend; otherwise a restart
+      // of the backend killed it, and no end will ever come. (One we learned
+      // of since may only be too new for the list.)
+      const lost = turnsAtConnect.current.filter((t) => !open_turns.includes(t));
+      if (!sessionId || lost.length === 0) return;
+      setSession((prev) => closeLostTurns(prev, sessionId, lost));
       const tracker = turns.current;
       const turn = tracker.activeTurn();
-      if (turn === undefined || turn !== turnAtConnect.current) return;
-      if (open_turns.includes(turn)) return;
+      if (turn === undefined || !lost.includes(turn)) return;
       tracker.interrupted(turn, "error");
       finishTurn(tracker.abandon());
       show(tracker);
     },
-    [finishTurn, show],
+    [sessionId, setSession, finishTurn, show],
   );
 
   const streamOpts = useMemo(
     () => ({
       onConnect: () => {
-        turnAtConnect.current = turns.current.activeTurn();
         const session = readSession();
-        return session && sessionId
-          ? lastAppliedSeq(session, sessionId)
-          : undefined;
+        if (!session || !sessionId) return undefined;
+        const turn = turns.current.activeTurn();
+        turnsAtConnect.current = [
+          ...(turn === undefined ? [] : [turn]),
+          ...turnsWithOpenProposals(session, sessionId),
+        ];
+        return lastAppliedSeq(session, sessionId);
       },
       onReady,
       onEnvelope,

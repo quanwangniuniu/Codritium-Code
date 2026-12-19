@@ -19,6 +19,8 @@ export interface EditorPaneState {
 export interface PendingPatch {
   // Session the tool call belongs to; the backend checks the caller owns it.
   sessionId: string;
+  // Backend turn that proposed it; missing on cards saved before COD-118.
+  turnIndex?: number;
   toolUseId: string;
   tool: string; // "FileEdit" | "FileRead" | "RunTests" | ...
   inputSummary: string;
@@ -58,7 +60,7 @@ export interface EditorDiffPreview {
 // only when the tool_result arrives with the content the backend wrote.
 export type ResolveCallback = (toolUseId: string, kind: DecisionKind) => void;
 
-// Draft access for a pending FileEdit card (owned by usePendingPatches).
+// Draft access for a pending FileEdit card (see usePendingPatches).
 export interface PatchDrafts {
   get: (toolUseId: string) => string | undefined;
   // Puts the draft back to the proposed content (Modify -> Cancel).

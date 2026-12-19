@@ -10,6 +10,7 @@ import {
   cancelOpenPatches,
   editedSinceApproval,
   markPatchResolved,
+  openProposals,
   parseToolResult,
   patchFromProposal,
 } from "./workspace-state";
@@ -27,14 +28,46 @@ export function lastAppliedSeq(
 
 // A backend session was opened whose newest event is `seq`. A state that has
 // followed the session before goes on from where it is; a new one starts here.
-export function startFrom(
+// What an older session still had open went with that session.
+export function openSession(
   session: ProblemSession,
   sessionId: string,
   seq: number,
 ): ProblemSession {
-  return lastAppliedSeq(session, sessionId) === undefined
-    ? { ...session, eventCursor: { sessionId, seq } }
-    : session;
+  if (lastAppliedSeq(session, sessionId) !== undefined) return session;
+  return {
+    ...session,
+    eventCursor: { sessionId, seq },
+    messages: cancelOpenPatches(
+      session.messages,
+      (pending) => pending.sessionId !== sessionId,
+    ),
+  };
+}
+
+// Turns of a backend session that this state waits for: those with a proposal
+// to decide on. 0, which is no turn, for a card that does not know its own.
+export function turnsWithOpenProposals(
+  session: ProblemSession,
+  sessionId: string,
+): number[] {
+  return openProposals(session, sessionId).map((p) => p.turnIndex ?? 0);
+}
+
+// These turns died with an earlier backend process. Nothing will ever end
+// them, and a decision on their proposals would find nobody waiting for it.
+export function closeLostTurns(
+  session: ProblemSession,
+  sessionId: string,
+  lost: number[],
+): ProblemSession {
+  return {
+    ...session,
+    messages: cancelOpenPatches(
+      session.messages,
+      (p) => p.sessionId === sessionId && lost.includes(p.turnIndex ?? 0),
+    ),
+  };
 }
 
 export function isApplied(session: ProblemSession, env: StreamEnvelope): boolean {
@@ -98,7 +131,8 @@ function applyEvent(session: ProblemSession, env: StreamEnvelope): ProblemSessio
     case "decision_timed_out":
       return { ...session, messages: markPatchResolved(messages, toolUseId, "expired") };
     case "turn_completed":
-      return { ...session, messages: cancelOpenPatches(messages) };
+      // Turns never overlap: one that ended leaves nothing to decide.
+      return { ...session, messages: cancelOpenPatches(messages), drafts: {} };
     default:
       return session;
   }

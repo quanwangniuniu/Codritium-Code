@@ -51,6 +51,9 @@ export interface ProblemSession {
   // or a refresh the stream goes on from exactly here: no event is skipped
   // and none is applied twice.
   eventCursor?: EventCursor;
+  // The user's changes to AI edits that are still open, by tool_use_id: the
+  // modified side of the diff (COD-118).
+  drafts?: Record<string, string>;
 }
 
 export interface EventCursor {

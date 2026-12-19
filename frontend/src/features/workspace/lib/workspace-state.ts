@@ -98,6 +98,9 @@ export function patchFromProposal(
 
   return {
     sessionId: env.session_id,
+    ...(typeof payload.turn_index === "number"
+      ? { turnIndex: payload.turn_index }
+      : {}),
     toolUseId: String(payload.tool_use_id ?? ""),
     tool: String(payload.tool ?? ""),
     inputSummary: summary,
@@ -208,6 +211,34 @@ export function isFileEdit(messages: ChatMessage[], toolUseId: string): boolean 
   return findPatch(messages, toolUseId)?.pending.tool === "FileEdit";
 }
 
+// The proposals of a backend session that wait for a decision, oldest first,
+// with the user's draft as newContent.
+export function openProposals(
+  session: ProblemSession,
+  sessionId: string,
+): PendingPatch[] {
+  return session.messages.flatMap((m) => {
+    if (m.kind !== "patch" || m.resolved) return [];
+    if (m.pending.sessionId !== sessionId) return [];
+    const draft = session.drafts?.[m.pending.toolUseId];
+    return [draft === undefined ? m.pending : { ...m.pending, newContent: draft }];
+  });
+}
+
+// Keeps the user's changes to an open proposal; undefined drops them.
+export function withDraft(
+  session: ProblemSession,
+  toolUseId: string,
+  content: string | undefined,
+): ProblemSession {
+  const { [toolUseId]: _previous, ...others } = session.drafts ?? {};
+  void _previous;
+  return {
+    ...session,
+    drafts: content === undefined ? others : { ...others, [toolUseId]: content },
+  };
+}
+
 // The user is about to approve this FileEdit over the editor's current copy.
 export function rememberEditorCopy(
   session: ProblemSession,
@@ -283,11 +314,13 @@ export function applyToolResult(
   return applyFileChange(next, result.path, result.afterContent);
 }
 
-// A turn that ended leaves nothing to decide: whatever is still open in the
-// chat was cancelled with it.
-export function cancelOpenPatches(messages: ChatMessage[]): ChatMessage[] {
+// Closes the open proposals nobody can decide on any more; by default all.
+export function cancelOpenPatches(
+  messages: ChatMessage[],
+  isGone: (pending: PendingPatch) => boolean = () => true,
+): ChatMessage[] {
   return messages.map((message) =>
-    message.kind === "patch" && !message.resolved
+    message.kind === "patch" && !message.resolved && isGone(message.pending)
       ? { ...message, resolved: { kind: "cancelled" as const } }
       : message,
   );

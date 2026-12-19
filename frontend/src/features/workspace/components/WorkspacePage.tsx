@@ -69,19 +69,17 @@ export function WorkspacePage() {
   const fileNames = Object.keys(fileContents);
 
   const panes = useEditorPanes(session, setSession);
-  const patches = usePendingPatches(setSession);
+  const patches = usePendingPatches(session, sessionId, setSession);
   const { selectFile } = panes;
-  const { addPending } = patches;
 
+  // Opens the file of a new proposal, which shows its diff.
   const handleProposal = useCallback(
     (patch: PendingPatch) => {
-      addPending(patch);
-
       if (patch.tool === "FileEdit" && patch.path) {
         selectFile(patch.path);
       }
     },
-    [addPending, selectFile],
+    [selectFile],
   );
 
   const sync = useWorkspaceSync(session, setSession);
@@ -93,8 +91,6 @@ export function WorkspacePage() {
     setSession,
     readSession,
     onProposal: handleProposal,
-    onDecided: patches.dropPending,
-    onTurnEnded: patches.dropAllPending,
     getBaseHashes: sync.getBaseHashes,
     onConflict: useCallback(
       (conflicts) => openConflict(conflicts, true),
@@ -133,8 +129,8 @@ export function WorkspacePage() {
         }
       : null;
 
-  // Built from the pending state (not the draft ref) so chat cards
-  // re-render, and their +/- counts follow, whenever a draft changes.
+  // Chat cards re-render, and their +/- counts follow, whenever a draft
+  // changes.
   const { pending: pendingPatches, resetPendingContent, approving } = patches;
   const editorFiles = session?.fileContents;
   const patchDrafts = useMemo<PatchDrafts>(

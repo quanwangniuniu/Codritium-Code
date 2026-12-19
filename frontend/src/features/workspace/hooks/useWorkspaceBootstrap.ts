@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import { problemsApi, type ProblemDetail } from "@/features/problems/api";
 import { workspaceApi } from "@/features/workspace/api";
 import { DEFAULT_MAX_QUEUED } from "@/features/workspace/lib/message-queue";
-import { startFrom } from "@/features/workspace/lib/session-events";
+import { openSession } from "@/features/workspace/lib/session-events";
 import { getSession } from "@/features/workspace/lib/session-store";
 import type { OpenTab } from "@/features/workspace/types";
 import { t } from "@/shared/i18n";
@@ -63,7 +63,7 @@ export function useWorkspaceBootstrap(
         if (cancelled || !s) return;
         // Before the stream connects, which can take a while: messages can be
         // sent from here on, and what they cause must not be missed.
-        setSession((prev) => startFrom(prev, s.session_id, s.last_seq));
+        setSession((prev) => openSession(prev, s.session_id, s.last_seq));
         setSessionId(s.session_id);
         setMaxQueued(s.max_queued_turns ?? DEFAULT_MAX_QUEUED);
       })

@@ -18,7 +18,7 @@ const databaseURL =
 // Every key the backend reads from .env is set here, most to "", because
 // godotenv never overrides a variable that already exists: no real key or
 // account from a local .env reaches the test server.
-const backendEnv: Record<string, string> = {
+export const backendEnv: Record<string, string> = {
   ENV: "dev",
   PORT: String(BACKEND_PORT),
   DATABASE_URL: databaseURL,

@@ -176,18 +176,19 @@ test("an approved edit that arrives late does not erase what was typed since", a
 
 test("approving over edits the card warned about replaces them", async ({ page }) => {
   await openWorkspace(page);
+  await send(page, "E2E_CODE please");
+  await expect(button(page, "Apply")).toBeVisible();
   await send(page, "E2E_EDIT please fix it");
   await expect(button(page, "Approve")).toBeVisible();
-  // After a refresh the file opens in the editor instead of the diff.
-  await page.reload();
-  await typeInEditedFile(page);
+  // The file under the diff changes: the chat's code block goes into it.
+  await button(page, "Apply").click();
   await expect(page.getByText(/Approving replaces your version/)).toBeVisible();
 
   await button(page, "Approve").click();
   await expect(page.getByRole("button", { name: `FileEdit ${NEW_PATH} Pending` })).toBeVisible();
   await openFile(page, EDIT_PATH);
   await expect(editorLine(page, EDIT_MARKER)).toBeVisible();
-  await expect(editorLine(page, "# mine")).toHaveCount(0);
+  await expect(editorLine(page, "# from the chat")).toHaveCount(0);
 });
 
 test("a page that comes back goes on where it left", async ({ page }) => {

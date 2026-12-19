@@ -1,8 +1,20 @@
 import { describe, expect, it } from "vitest";
 import type { PatchMessage, StreamEnvelope } from "../types";
 import type { ProblemSession } from "./session-store";
-import { applyEnvelope, isApplied, lastAppliedSeq, startFrom } from "./session-events";
-import { applyFileChange, rememberEditorCopy } from "./workspace-state";
+import {
+  applyEnvelope,
+  closeLostTurns,
+  isApplied,
+  lastAppliedSeq,
+  openSession,
+  turnsWithOpenProposals,
+} from "./session-events";
+import {
+  applyFileChange,
+  openProposals,
+  rememberEditorCopy,
+  withDraft,
+} from "./workspace-state";
 
 const SID = "s1";
 
@@ -52,25 +64,25 @@ const card = (s: ProblemSession) => s.messages[0] as PatchMessage;
 const type = (s: ProblemSession, text: string) => applyFileChange(s, "a.py", text);
 
 describe("where the state is in a session's events", () => {
-  it("starts where the stream does, and only once", () => {
+  it("starts where the session was when it was opened, and only once", () => {
     const s = session();
     expect(lastAppliedSeq(s, SID)).toBeUndefined();
-    const started = startFrom(s, SID, 7);
+    const started = openSession(s, SID, 7);
     expect(lastAppliedSeq(started, SID)).toBe(7);
-    expect(startFrom(started, SID, 9)).toBe(started);
+    expect(openSession(started, SID, 9)).toBe(started);
   });
 
   it("moves with every event, also those that change nothing else", () => {
-    const s = all(startFrom(session(), SID, 0), event(3, "compact_triggered"));
+    const s = all(openSession(session(), SID, 0), event(3, "compact_triggered"));
     expect(lastAppliedSeq(s, SID)).toBe(3);
     expect(s.messages).toEqual([]);
   });
 
   it("does not count for another session", () => {
-    const s = startFrom(session(), "older session", 50);
+    const s = openSession(session(), "older session", 50);
     expect(lastAppliedSeq(s, SID)).toBeUndefined();
     expect(isApplied(s, proposed(1))).toBe(false);
-    expect(lastAppliedSeq(startFrom(s, SID, 2), SID)).toBe(2);
+    expect(lastAppliedSeq(openSession(s, SID, 2), SID)).toBe(2);
   });
 });
 
@@ -171,5 +183,68 @@ describe("an approved edit whose result comes late", () => {
     const s = all(decided, approved(2), result(3, { is_error: true }));
     expect(s.fileContents["a.py"]).toBe("old");
     expect(s.serverHashes?.hashes["a.py"]).toBe("hash-old");
+  });
+});
+
+describe("open proposals", () => {
+  const of = (turn: number, id: string, seq: number) =>
+    proposed(seq, { turn_index: turn, tool_use_id: id });
+  const open = (s: ProblemSession) => openProposals(s, SID).map((p) => p.toolUseId);
+  const saved = (s: ProblemSession) => JSON.parse(JSON.stringify(s)) as ProblemSession;
+  const outcomes = (s: ProblemSession) =>
+    s.messages.map((m) => (m.kind === "patch" ? m.resolved?.kind : undefined));
+
+  it("are still there, with the user's changes, when the state is loaded again", () => {
+    const s = saved(withDraft(all(session(), of(3, "tu-1", 1)), "tu-1", "AI + mine"));
+    expect(openProposals(s, SID)).toMatchObject([
+      { toolUseId: "tu-1", turnIndex: 3, proposedContent: "AI", newContent: "AI + mine" },
+    ]);
+    const reset = withDraft(s, "tu-1", undefined);
+    expect(openProposals(reset, SID)).toMatchObject([{ newContent: "AI" }]);
+  });
+
+  it("are gone once decided, timed out or over", () => {
+    const s = withDraft(all(session(), of(1, "tu-1", 1)), "tu-1", "mine");
+    for (const end of [
+      event(2, "candidate_approved", { tool_use_id: "tu-1" }),
+      event(2, "candidate_rejected", { tool_use_id: "tu-1" }),
+      event(2, "decision_timed_out", { tool_use_id: "tu-1" }),
+      event(2, "turn_completed", { turn_index: 1 }),
+    ]) {
+      expect(open(applyEnvelope(s, end))).toEqual([]);
+    }
+    expect(applyEnvelope(s, event(2, "turn_completed")).drafts).toEqual({});
+  });
+
+  it("of an emptied draft stay empty", () => {
+    const s = withDraft(all(session(), of(1, "tu-1", 1)), "tu-1", "");
+    expect(openProposals(s, SID)).toMatchObject([{ newContent: "" }]);
+  });
+
+  it("leave out what ran without asking", () => {
+    expect(open(all(session(), proposed(1, { tool: "FileRead", auto: true })))).toEqual([]);
+  });
+
+  it("of a turn that died are closed, others are not", () => {
+    const s = all(session(), of(3, "tu-3", 1), of(4, "tu-4", 2));
+    expect(turnsWithOpenProposals(s, SID)).toEqual([3, 4]);
+    const left = closeLostTurns(s, SID, [3]);
+    expect(open(left)).toEqual(["tu-4"]);
+    expect(outcomes(left)).toEqual(["cancelled", undefined]);
+    expect(open(closeLostTurns(s, "another session", [3, 4]))).toEqual(["tu-3", "tu-4"]);
+    expect(openProposals(s, "another session")).toEqual([]);
+  });
+
+  it("that do not know their turn count as turn 0, which is never open", () => {
+    const s = all(session(), proposed(1));
+    expect(turnsWithOpenProposals(s, SID)).toEqual([0]);
+    expect(open(closeLostTurns(s, SID, [0]))).toEqual([]);
+  });
+
+  it("of an older session are closed when a new one is opened", () => {
+    const s = all(session(), of(1, "tu-1", 1));
+    const next = openSession(s, "s2", 0);
+    expect(outcomes(next)).toEqual(["cancelled"]);
+    expect(open(openSession(s, SID, 9))).toEqual(["tu-1"]);
   });
 });
