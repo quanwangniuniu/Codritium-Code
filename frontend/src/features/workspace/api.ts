@@ -76,6 +76,13 @@ export const workspaceApi = {
         base_hashes: baseHashes,
       },
     }),
+  // Stops the running turn. turnIndex is the newest turn this editor knows
+  // of. Throws ApiError 409 "no_running_turn" when nothing is running.
+  stop: (sessionId: string, turnIndex: number): Promise<{ turn_index: number }> =>
+    apiRequest("/api/agent/stop", {
+      method: "POST",
+      json: { session_id: sessionId, turn_index: turnIndex },
+    }),
   decision: (
     sessionId: string,
     toolUseId: string,

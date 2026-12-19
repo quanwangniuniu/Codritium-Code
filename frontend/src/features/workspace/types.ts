@@ -86,11 +86,16 @@ export type TextMessage = {
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
+  // Set when the turn behind this reply was cut short.
+  interrupted?: InterruptCause;
 };
 
-// How a proposal ended: the candidate's decision, or "expired" when none
-// came before the backend's timeout.
-export type PatchOutcome = DecisionKind | "expired";
+// Why a turn ended early (turn_interrupted.cause).
+export type InterruptCause = "candidate_stop" | "error";
+
+// How a proposal ended: the candidate's decision, "expired" when none came
+// before the backend's timeout, or "cancelled" when its turn ended first.
+export type PatchOutcome = DecisionKind | "expired" | "cancelled";
 
 export type PatchMessage = {
   kind: "patch";

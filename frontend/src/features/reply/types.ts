@@ -25,7 +25,8 @@ export type ReplyKind =
   | "compact_triggered"
   | "first_message_classified"
   | "ai_output_read"
-  | "decision_timed_out";
+  | "decision_timed_out"
+  | "turn_interrupted";
 
 export interface ReplyEnvelope {
   session_id: string;

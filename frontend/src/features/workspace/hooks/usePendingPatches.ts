@@ -25,6 +25,11 @@ export function usePendingPatches(setSession: SetSessionFn) {
     setPending((prev) => prev.filter((p) => p.toolUseId !== toolUseId));
   }, []);
 
+  const dropAllPending = useCallback(() => {
+    draftContentRef.current = {};
+    setPending([]);
+  }, []);
+
   const updatePendingContent = useCallback(
     (toolUseId: string, content: string) => {
       draftContentRef.current[toolUseId] = content;
@@ -74,6 +79,7 @@ export function usePendingPatches(setSession: SetSessionFn) {
     pending,
     addPending,
     dropPending,
+    dropAllPending,
     updatePendingContent,
     getPendingContent,
     resetPendingContent,

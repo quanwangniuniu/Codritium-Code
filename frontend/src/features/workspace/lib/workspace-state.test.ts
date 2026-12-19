@@ -5,6 +5,7 @@ import {
   applyToolResult,
   approveDecision,
   attachToolResult,
+  cancelOpenPatches,
   markPatchResolved,
   panesOf,
   parseToolPath,
@@ -387,6 +388,14 @@ describe("message helpers", () => {
   it("marks an undecided patch expired, which is not a rejection", () => {
     const out = markPatchResolved(messages, "tu1", "expired");
     expect(out[2]).toMatchObject({ resolved: { kind: "expired" } });
+  });
+
+  it("cancels what is still open when a turn ends, and only that", () => {
+    const decided = markPatchResolved(messages, "tu1", "approve");
+    expect(cancelOpenPatches(decided)).toEqual(decided);
+    const out = cancelOpenPatches(messages);
+    expect(out[2]).toMatchObject({ resolved: { kind: "cancelled" } });
+    expect(out[0]).toBe(messages[0]);
   });
 
   it("attaches a tool result to the matching patch", () => {

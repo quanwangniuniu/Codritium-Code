@@ -1,7 +1,6 @@
 package agent
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -43,11 +42,11 @@ type agentChatResponse struct {
 	MissingFiles []llm.SyncFile `json:"missing_files,omitempty"`
 }
 
-// PostAgentChat starts one RunTurn against the candidate's session and
+// PostAgentChat starts one turn against the candidate's session and
 // returns 202 immediately. The actual events + assistant text are
 // delivered through the SSE stream at GET /api/sessions/{id}/stream;
-// the chat goroutine uses context.Background() so the HTTP request
-// can terminate without aborting the turn.
+// the turn is detached so the HTTP request can terminate without
+// aborting it (POST /api/agent/stop does that).
 //
 // Auth: caller must own the session (candidate_id == handle, per
 // decision_log D3).
@@ -130,12 +129,10 @@ func (h Handler) postAgentChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Spawn the turn in a detached context. The HTTP request can
-	// return while RunTurn is still busy; events fan-out through
-	// events.Store + TextBroadcaster reach any SSE listener.
-	go func() {
-		_, _ = agent.RunTurn(context.Background(), sessionID, nextTurn, req.Message)
-	}()
+	// The turn runs detached: the HTTP request can return while it is
+	// still busy; events fan-out through events.Store + TextBroadcaster
+	// reach any SSE listener.
+	agent.StartTurn(sessionID, nextTurn, req.Message)
 
 	httpx.JSON(w, http.StatusAccepted, agentChatResponse{
 		TurnIndex:    nextTurn,

@@ -31,7 +31,7 @@ type Envelope struct {
 	Payload   any       `json:"payload"`
 }
 
-// ─── 1. Session lifecycle (4 kinds) ─────────────────────────────────────
+// ─── 1. Session lifecycle (5 kinds) ─────────────────────────────────────
 
 type SessionStarted struct {
 	ChallengeID       string   `json:"challenge_id"`
@@ -60,11 +60,29 @@ type TurnCompleted struct {
 	TurnIndex  int        `json:"turn_index"`
 	Iterations int        `json:"iterations"`
 	Usage      TokenUsage `json:"usage"`
-	Reason     string     `json:"reason"` // "normal" | "undecided" | "aborted:<why>" | "max_turns" | "budget"
+	Reason     string     `json:"reason"` // "normal" | "undecided" | "stopped" | "aborted:<why>" | "max_turns" | "budget"
 }
 
 func (TurnCompleted) Kind() string   { return "turn_completed" }
 func (e TurnCompleted) Payload() any { return e }
+
+// Causes of a TurnInterrupted.
+const (
+	InterruptedByCandidate = "candidate_stop"
+	InterruptedByError     = "error"
+)
+
+// TurnInterrupted is emitted right before turn_completed when a turn was cut
+// short: the candidate pressed stop, or it failed. Tool calls that finished
+// keep their results; the rest were cancelled (COD-118).
+type TurnInterrupted struct {
+	TurnIndex int    `json:"turn_index"`
+	Cause     string `json:"cause"`            // candidate_stop | error
+	Detail    string `json:"detail,omitempty"` // what failed (error only)
+}
+
+func (TurnInterrupted) Kind() string   { return "turn_interrupted" }
+func (e TurnInterrupted) Payload() any { return e }
 
 type TokenUsage struct {
 	InputTokens         int `json:"input_tokens"`
@@ -276,4 +294,5 @@ var KnownKinds = map[string]struct{}{
 	"ai_output_read":           {}, // R5: candidate dwell on assistant message
 	"candidate_reverted_edit":  {}, // R5: candidate undoes applied edit
 	"decision_timed_out":       {}, // COD-118: proposal left undecided
+	"turn_interrupted":         {}, // COD-118: stopped by the candidate, or failed
 }

@@ -9,11 +9,12 @@
 // the store. (decision_log.md D6: this keeps event ordering vs transcript
 // ordering totally ordered via the shared per-session seq counter.)
 //
-// The loop has four exits per turn: normal (model stops without further
+// The loop has five exits per turn: normal (model stops without further
 // tool_use), max_turns (iteration count exceeds Agent.MaxIterations),
-// undecided (no decision on a proposal within Agent.DecisionTimeout), and
-// aborted (context cancel / stream error). Each exit emits exactly one
-// turn_completed event with the matching reason (see agent_turn_end.go).
+// undecided (no decision on a proposal within Agent.DecisionTimeout),
+// stopped (the candidate pressed stop), and aborted (error, or the session
+// closed). Each exit emits exactly one turn_completed event with the matching
+// reason (see agent_turn_end.go).
 package llm
 
 import (
@@ -54,12 +55,10 @@ type Agent struct {
 
 	// running history (carried across turns within the session)
 	messages []Message
-	// turnMu serialises RunTurn: each chat message starts its own goroutine,
-	// and two turns must never interleave on messages or the workspace.
-	turnMu sync.Mutex
 
-	closeMu sync.Mutex
-	closed  chan struct{} // closed by Close; lazily created
+	turnsMu sync.Mutex
+	turns   []*turn // accepted turns, oldest (the running one) first
+	closed  bool    // set by Close
 }
 
 // contextManager returns the session context manager, creating it lazily
@@ -71,31 +70,9 @@ func (a *Agent) contextManager() *ContextManager {
 	return a.Context
 }
 
-func (a *Agent) closedCh() chan struct{} {
-	a.closeMu.Lock()
-	defer a.closeMu.Unlock()
-	if a.closed == nil {
-		a.closed = make(chan struct{})
-	}
-	return a.closed
-}
-
-// Close cancels any in-flight RunTurn (including one blocked waiting on a
-// candidate decision). Safe to call more than once.
-func (a *Agent) Close() {
-	ch := a.closedCh()
-	a.closeMu.Lock()
-	defer a.closeMu.Unlock()
-	select {
-	case <-ch:
-	default:
-		close(ch)
-	}
-}
-
 // RunResult is what RunTurn returns to the caller after the turn ends.
 type RunResult struct {
-	Reason     string // "normal" | "max_turns" | "undecided" | "aborted"
+	Reason     string // "normal" | "max_turns" | "undecided" | "stopped" | "aborted"
 	Iterations int
 	Usage      events.TokenUsage
 }
@@ -116,8 +93,13 @@ var defaultActionRegistry = actionworkflow.NewDefaultRegistry()
 // (max_turns / aborted). All events are written to the store; the caller
 // observes the session via events.Store.Subscribe.
 func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int, userMsg string) (RunResult, error) {
-	a.turnMu.Lock()
-	defer a.turnMu.Unlock()
+	return a.runTurn(a.admitTurn(ctx, turnIndex), sessionID, userMsg)
+}
+
+func (a *Agent) runTurn(t *turn, sessionID uuid.UUID, userMsg string) (RunResult, error) {
+	defer a.endTurn(t)
+	t.waitForPrevious()
+	ctx, turnIndex := t.ctx, t.index
 
 	maxIter := a.MaxIterations
 	if maxIter <= 0 {
@@ -138,16 +120,6 @@ func (a *Agent) RunTurn(ctx context.Context, sessionID uuid.UUID, turnIndex int,
 	if maxOutputTokens <= 0 {
 		maxOutputTokens = defaultMaxOutputTokens
 	}
-
-	ctx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	go func() {
-		select {
-		case <-a.closedCh():
-			cancel()
-		case <-ctx.Done():
-		}
-	}()
 
 	a.recordMessage(ctx, sessionID, Message{
 		Role:    "user",

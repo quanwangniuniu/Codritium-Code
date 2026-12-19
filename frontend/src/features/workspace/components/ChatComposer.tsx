@@ -1,6 +1,6 @@
 "use client";
 
-import { AtSign, Send } from "lucide-react";
+import { AtSign, Send, Square } from "lucide-react";
 import type { Composer } from "@/features/workspace/hooks/useComposer";
 import { t } from "@/shared/i18n";
 
@@ -17,13 +17,22 @@ interface ChatComposerProps {
   busy: boolean;
   placeholder: string;
   disabled?: boolean;
+  // Agent only: ends the running turn. Shown while busy.
+  stop?: TurnStop;
+}
+
+export interface TurnStop {
+  onStop: () => void;
+  // False until the backend accepted the message: nothing to stop yet.
+  enabled: boolean;
+  stopping: boolean;
 }
 
 export function ChatComposer(props: ChatComposerProps) {
   return props.variant === "agent" ? <AgentComposer {...props} /> : <TutorComposer {...props} />;
 }
 
-function AgentComposer({ composer, busy, placeholder }: ChatComposerProps) {
+function AgentComposer({ composer, busy, placeholder, stop }: ChatComposerProps) {
   const { text, queue, mentionOpen, mentionMatches, textareaRef } = composer;
   const hasText = text.trim().length > 0;
   return (
@@ -47,18 +56,31 @@ function AgentComposer({ composer, busy, placeholder }: ChatComposerProps) {
         <span className="text-[10px] text-ide-text-muted">
           {busy ? t("chat_enter_to_queue_hint") : t("chat_enter_to_send_hint")}
         </span>
-        <button
-          type="submit"
-          disabled={!hasText}
-          className="inline-flex items-center gap-1.5 rounded-[3px] px-3 py-1 text-[11.5px] font-semibold"
-          style={{
-            background: hasText ? (busy ? "var(--bg-tab)" : "var(--accent)") : "var(--bg-tab)",
-            color: hasText ? (busy ? "var(--text)" : "#ffffff") : "var(--text-muted)",
-          }}
-        >
-          <Send size={12} strokeWidth={1.7} />
-          <span>{busy ? t("chat_queue_btn") : t("chat_send_btn")}</span>
-        </button>
+        <div className="flex items-center gap-1.5">
+          {busy && stop && (
+            <button
+              type="button"
+              onClick={stop.onStop}
+              disabled={!stop.enabled || stop.stopping}
+              className="inline-flex items-center gap-1.5 rounded-[3px] border border-ide-border px-3 py-1 text-[11.5px] font-semibold text-ide-text disabled:text-ide-text-muted"
+            >
+              <Square size={10} strokeWidth={1.7} fill="currentColor" />
+              <span>{stop.stopping ? t("chat_stopping_btn") : t("chat_stop_btn")}</span>
+            </button>
+          )}
+          <button
+            type="submit"
+            disabled={!hasText}
+            className="inline-flex items-center gap-1.5 rounded-[3px] px-3 py-1 text-[11.5px] font-semibold"
+            style={{
+              background: hasText ? (busy ? "var(--bg-tab)" : "var(--accent)") : "var(--bg-tab)",
+              color: hasText ? (busy ? "var(--text)" : "#ffffff") : "var(--text-muted)",
+            }}
+          >
+            <Send size={12} strokeWidth={1.7} />
+            <span>{busy ? t("chat_queue_btn") : t("chat_send_btn")}</span>
+          </button>
+        </div>
       </div>
       {mentionOpen && (
         <div className="mt-1.5 overflow-hidden rounded border border-ide-border bg-ide-editor">

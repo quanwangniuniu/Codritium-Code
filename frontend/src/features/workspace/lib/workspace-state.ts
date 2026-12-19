@@ -223,6 +223,16 @@ export function applyToolResult(
   return next;
 }
 
+// A turn that ended leaves nothing to decide: whatever is still open in the
+// chat was cancelled with it.
+export function cancelOpenPatches(messages: ChatMessage[]): ChatMessage[] {
+  return messages.map((message) =>
+    message.kind === "patch" && !message.resolved
+      ? { ...message, resolved: { kind: "cancelled" as const } }
+      : message,
+  );
+}
+
 // Applies `fn` to the text message with the given id (patch entries are
 // never touched).
 export function updateTextMessage(

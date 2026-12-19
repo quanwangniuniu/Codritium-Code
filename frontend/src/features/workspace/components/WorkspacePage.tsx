@@ -95,6 +95,7 @@ export function WorkspacePage() {
     setSession,
     onProposal: handleProposal,
     onDecided: patches.dropPending,
+    onTurnEnded: patches.dropAllPending,
     getBaseHashes: sync.getBaseHashes,
     onConflict: openConflict,
   });
@@ -237,6 +238,11 @@ export function WorkspacePage() {
             onSend={onSend}
             chatSendDisabled={sync.conflict !== null}
             busy={chat.busy}
+            chatStop={{
+              onStop: () => void chat.stop(),
+              enabled: chat.canStop,
+              stopping: chat.stopping,
+            }}
             onApply={panes.applyToActiveTab}
             onPatchResolved={patches.resolvePatch}
             patchDrafts={patchDrafts}

@@ -126,7 +126,22 @@ func (a *Agent) completeUndecided(ctx context.Context, sid uuid.UUID, turn, iter
 	return a.completeTurn(ctx, sid, turn, iter, usage, "undecided", "")
 }
 
+// completeAborted ends a turn that could not go on: the candidate stopped it,
+// the session closed, or something failed (why).
 func (a *Agent) completeAborted(ctx context.Context, sid uuid.UUID, turn, iter int, usage events.TokenUsage, why string) (RunResult, error) {
+	switch cause := context.Cause(ctx); cause {
+	case errStoppedByCandidate:
+		_ = a.record(ctx, sid, events.TurnInterrupted{
+			TurnIndex: turn, Cause: events.InterruptedByCandidate,
+		})
+		return a.completeTurn(ctx, sid, turn, iter, usage, "stopped", "")
+	case errSessionClosed:
+		// The candidate submitted: neither a stop nor a failure.
+		return a.completeTurn(ctx, sid, turn, iter, usage, "aborted", cause.Error())
+	}
+	_ = a.record(ctx, sid, events.TurnInterrupted{
+		TurnIndex: turn, Cause: events.InterruptedByError, Detail: why,
+	})
 	return a.completeTurn(ctx, sid, turn, iter, usage, "aborted", why)
 }
 
