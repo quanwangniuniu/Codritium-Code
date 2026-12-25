@@ -1,16 +1,17 @@
-package agent
+package testrun_test
 
 import (
 	"context"
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strings"
 	"testing"
 
+	"codritium/backend/internal/agent"
 	"codritium/backend/internal/auth"
 	"codritium/backend/internal/events"
+	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/platform/testutil"
+	"codritium/backend/internal/problems"
 	"codritium/backend/internal/testrun"
 )
 
@@ -24,22 +25,16 @@ func (f *visibleFixture) Execute(_ context.Context, r testrun.Request) events.Te
 func TestSharedTestRuns(t *testing.T) {
 	pool := testutil.Pool(t)
 	owner := testutil.NewUser(t, pool, "user")
-	id := createSessionFor(t, pool, owner)
+	const slug = "22-build-rate-limiter-middleware"
+	id := testutil.NewSession(t, pool, owner, slug, "medium")
 	store := events.NewStore(pool)
 	fixture := &visibleFixture{}
 	svc := testrun.Service{Executor: fixture, Events: store}
-	h := Handler{Pool: pool, Tests: svc}
+	mux := routes(agent.Handler{Pool: pool, Tests: svc})
 	ch := make(chan events.Envelope, 4)
 	defer store.Subscribe(id, ch)()
 	send := func(u *auth.User, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest("POST", "/", strings.NewReader(body))
-		req.SetPathValue("id", id.String())
-		if u != nil {
-			req = req.WithContext(auth.WithUser(req.Context(), u))
-		}
-		rr := httptest.NewRecorder()
-		h.runTests(rr, req)
-		return rr
+		return testutil.Call(t, mux, http.MethodPost, "/api/sessions/"+id.String()+"/tests/run", nil, u, body)
 	}
 	body := `{"files":{"solution.py":"latest","test_a.py":"test"}}`
 	if send(nil, body).Code != http.StatusUnauthorized || send(testutil.NewUser(t, pool, "user"), body).Code != http.StatusNotFound {
@@ -54,12 +49,16 @@ func TestSharedTestRuns(t *testing.T) {
 	if rr.Code != 200 {
 		t.Fatalf("%d %s", rr.Code, rr.Body)
 	}
-	var response events.Envelope
-	if err := json.Unmarshal(rr.Body.Bytes(), &response); err != nil {
+	response := testutil.Decode[events.Envelope](t, rr)
+	factory := agent.NewFactory(problems.Store{Pool: pool}, nil, store, nil, nil, svc, nil)
+	assistant, err := factory(t.Context(), id, slug)
+	if err != nil {
 		t.Fatal(err)
 	}
-	runner := sessionRunner{tests: svc, id: id}
-	if _, err := runner.RunPytest(t.Context(), map[string]string{"test_a.py": "test"}, "test_a.py"); err != nil {
+	if assistant.TmpFS != nil {
+		defer assistant.TmpFS.Cleanup()
+	}
+	if _, err := assistant.Sandbox.RunPytest(t.Context(), map[string]string{"test_a.py": "test"}, "test_a.py"); err != nil {
 		t.Fatal(err)
 	}
 	if len(fixture.calls) != 2 || fixture.calls[0].Files["solution.py"] != "latest" || fixture.calls[0].Sample != "" || fixture.calls[1].Target != "test_a.py" {
@@ -75,4 +74,11 @@ func TestSharedTestRuns(t *testing.T) {
 			t.Fatalf("bad event %+v", env)
 		}
 	}
+}
+
+func routes(module httpx.Module) http.Handler {
+	mux := http.NewServeMux()
+	// testutil.Call supplies the authenticated user on the request context.
+	module.Routes(httpx.NewRouter(mux, func(h http.Handler) http.Handler { return h }))
+	return mux
 }

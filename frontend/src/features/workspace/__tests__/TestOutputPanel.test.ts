@@ -2,7 +2,7 @@ import React from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { TestReport } from "../lib/test-results";
-import { TestOutputPanel } from "./TestOutputPanel";
+import { TestOutputPanel } from "../components/TestOutputPanel";
 
 const collectionFailure: TestReport = {
   trigger: "candidate", status: "error", error_code: "collection_error",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readRun } from "./test-results";
+import { readRun } from "../lib/test-results";
 
 const report = {
   trigger: "candidate", status: "passed", passed: 1, failed: 0, errors: 0,
