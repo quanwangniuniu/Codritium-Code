@@ -50,7 +50,7 @@ func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *
 			Text:         text,
 			Waiter:       waiter,
 			Tools:        tools,
-			Workspace:    &llm.Workspace{Files: files},
+			Workspace:    llm.NewWorkspace(files),
 			Sandbox:      sessionRunner{tests: tests, id: sessionID},
 			TmpFS:        tmpFS,
 			SystemPrompt: systemPrompt,

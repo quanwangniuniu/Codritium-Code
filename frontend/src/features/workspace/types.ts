@@ -26,8 +26,18 @@ export interface PendingPatch {
   // event (when the front-end can read it). Non-FileEdit pendings leave
   // path/content empty.
   path?: string;
+  // newContent is the editable draft shown on the modified side of the
+  // diff; it starts as proposedContent.
   newContent?: string;
   oldContent?: string;
+  // FileEdit: the complete file the backend will write if approved
+  // (after_content). Never changes, so a cancelled Modify can return to it
+  // and Approve can tell whether the user edited the draft.
+  proposedContent?: string;
+  // FileEdit: hash of the backend's copy when the edit was proposed
+  // ("" for a new file). Compared with the editor copy to warn before an
+  // approval replaces unsynced manual edits.
+  beforeHash?: string;
   // Auto = true means the runtime auto-executed this tool (read-class).
   // PatchPreview is skipped; ChatPanel renders a compact info line instead.
   auto?: boolean;
@@ -40,15 +50,33 @@ export interface EditorDiffPreview {
   path: string;
   original: string;
   modified: string;
+  // A sync-conflict comparison: nothing to edit, only to look at.
+  readOnly?: boolean;
 }
 
-// A resolved decision may carry approved FileEdit content. The content is
-// staged until the backend reports that tool execution succeeded.
-export type ResolveCallback = (
-  toolUseId: string,
-  kind: DecisionKind,
-  result: { path?: string; content?: string } | null,
-) => void;
+// Called once the backend accepted a decision. The editor itself changes
+// only when the tool_result arrives with the content the backend wrote.
+export type ResolveCallback = (toolUseId: string, kind: DecisionKind) => void;
+
+// Draft access for a pending FileEdit card (owned by usePendingPatches).
+export interface PatchDrafts {
+  get: (toolUseId: string) => string | undefined;
+  // Puts the draft back to the proposed content (Modify -> Cancel).
+  reset: (toolUseId: string) => void;
+  // The editor's current copy of a file, for the before_hash check.
+  editorContent: (path: string) => string | undefined;
+}
+
+// Backend tool execution result. For a successful FileEdit it carries the
+// file exactly as the backend wrote it.
+export interface ToolResultInfo {
+  summary: string;
+  isError: boolean;
+  durationMs?: number;
+  path?: string;
+  afterContent?: string;
+  afterHash?: string;
+}
 
 export type TextMessage = {
   // kind is optional for backwards compatibility with sessions persisted
@@ -65,16 +93,7 @@ export type PatchMessage = {
   id: string;
   pending: PendingPatch;
   resolved?: { kind: "approve" | "modify" | "reject" };
-  // Approved content waiting for a successful backend tool result.
-  approvedChange?: {
-    path: string;
-    content: string;
-  };
-  toolResult?: {
-    summary: string;
-    isError: boolean;
-    durationMs?: number;
-  };
+  toolResult?: ToolResultInfo;
 };
 
 export type ChatMessage = TextMessage | PatchMessage;

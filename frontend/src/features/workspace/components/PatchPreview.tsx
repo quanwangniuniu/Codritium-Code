@@ -14,38 +14,40 @@ import {
   X,
 } from "lucide-react";
 import { workspaceApi, type DecisionKind } from "@/features/workspace/api";
-import { unifiedDiff, diffStats, type DiffLine } from "@/shared/lib/diff";
+import {
+  approveDecision,
+  patchStats,
+} from "@/features/workspace/lib/workspace-state";
+import { contentHash } from "@/shared/lib/content-hash";
 import { toast } from "@/shared/lib/toast";
 import { cn } from "@/shared/lib/cn";
 import { t } from "@/shared/i18n";
 import { useLocale } from "@/shared/i18n/client";
-import type { PendingPatch, ResolveCallback } from "../types";
+import type { PatchDrafts, PendingPatch, ResolveCallback } from "../types";
 
 export function PatchPreview({
   pending,
   onResolved,
-  getPendingContent,
+  drafts,
 }: {
   pending: PendingPatch;
   onResolved: ResolveCallback;
-  getPendingContent?: (toolUseId: string) => string | undefined;
+  drafts?: PatchDrafts;
 }) {
   useLocale();
   const [expanded, setExpanded] = useState(false);
   const [modifying, setModifying] = useState(false);
   const [reason, setReason] = useState("");
   const [busy, setBusy] = useState(false);
+  const editorDiffers = useEditorDiffers(pending, drafts);
 
-  const diff: DiffLine[] = useMemo(() => {
-    if (pending.tool !== "FileEdit") return [];
-    return unifiedDiff(pending.oldContent ?? "", pending.newContent ?? "");
-  }, [pending.tool, pending.oldContent, pending.newContent]);
-  const stats = diffStats(diff);
+  // Same draft the editor previews and Approve sends.
+  const draft = drafts?.get(pending.toolUseId);
+  const stats = useMemo(() => patchStats(pending, draft), [pending, draft]);
 
   const submit = async (
     kind: DecisionKind,
     opts: { modifiedInput?: string; reason?: string },
-    result: { path?: string; content?: string } | null,
   ) => {
     if (busy) return;
     setBusy(true);
@@ -56,7 +58,7 @@ export function PatchPreview({
         kind,
         opts,
       );
-      onResolved(pending.toolUseId, kind, result);
+      onResolved(pending.toolUseId, kind);
     } catch (e) {
       console.error("decision failed:", e);
       toast.error(t("patch_decision_failed"));
@@ -66,29 +68,33 @@ export function PatchPreview({
   };
 
   const currentContent = () =>
-    getPendingContent?.(pending.toolUseId) ?? pending.newContent ?? "";
+    drafts?.get(pending.toolUseId) ?? pending.newContent ?? "";
 
+  // The diff's right side is editable, so Approve sends what is shown:
+  // an edited draft goes as a modify, an untouched one as a plain approve.
   const onApprove = () => {
-    const content = currentContent();
-
-    submit("approve", {}, { path: pending.path, content });
-  };
-
-  const onReject = () => submit("reject", { reason: reason.trim() }, null);
-
-  const onSaveModify = () => {
-    const content = currentContent();
-    const modified = JSON.stringify({
-      path: pending.path,
-      content,
-    });
-
+    const decision = approveDecision(pending, currentContent());
     submit(
-      "modify",
-      { modifiedInput: modified },
-      { path: pending.path, content },
+      decision.kind,
+      decision.kind === "modify" ? { modifiedInput: decision.modifiedInput } : {},
     );
   };
+
+  const onReject = () => submit("reject", { reason: reason.trim() });
+
+  const onSaveModify = () => {
+    const modified = JSON.stringify({
+      path: pending.path,
+      content: currentContent(),
+    });
+    submit("modify", { modifiedInput: modified });
+  };
+
+  const onCancelModify = () => {
+    drafts?.reset(pending.toolUseId);
+    setModifying(false);
+  };
+
   return (
     <div className="mb-2 overflow-hidden rounded border border-ide-border bg-ide-side">
       <button
@@ -127,11 +133,21 @@ export function PatchPreview({
 
       {expanded && <ToolBody pending={pending} />}
 
+      {editorDiffers && (
+        <div
+          role="alert"
+          className="flex items-start gap-1.5 border-t border-ide-border px-2.5 py-2 text-[11px] text-ide-warn"
+        >
+          <AlertTriangle size={12} strokeWidth={1.7} className="mt-px shrink-0" />
+          <span>{t("patch_editor_differs")}</span>
+        </div>
+      )}
+
       {modifying ? (
         <ModifyActionBar
           busy={busy}
           onSave={onSaveModify}
-          onCancel={() => setModifying(false)}
+          onCancel={onCancelModify}
         />
       ) : (
         <ActionBar
@@ -146,6 +162,42 @@ export function PatchPreview({
       )}
     </div>
   );
+}
+
+// True when the editor's copy of the file is not the version the AI edited
+// (manual edits made during this turn). Approving would replace them with
+// the content shown in the diff, so the card says so.
+function useEditorDiffers(
+  pending: PendingPatch,
+  drafts: PatchDrafts | undefined,
+): boolean {
+  const [differs, setDiffers] = useState(false);
+  const { path, beforeHash } = pending;
+  const editor =
+    path && beforeHash !== undefined ? drafts?.editorContent(path) : undefined;
+  const tracked = path !== undefined && beforeHash !== undefined && !!drafts;
+
+  useEffect(() => {
+    if (!tracked) return;
+    let cancelled = false;
+    if (editor === undefined) {
+      // New file on the backend ("" hash) and none in the editor: same.
+      setDiffers(beforeHash !== "");
+      return;
+    }
+    if (beforeHash === "") {
+      setDiffers(true);
+      return;
+    }
+    contentHash(editor).then((hash) => {
+      if (!cancelled) setDiffers(hash !== beforeHash);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [tracked, editor, beforeHash]);
+
+  return tracked && differs;
 }
 
 function ToolIcon({ tool }: { tool: string }) {

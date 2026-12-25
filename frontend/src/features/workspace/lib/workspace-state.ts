@@ -1,6 +1,7 @@
 // Pure state transitions for the workspace. The hooks in ../hooks call
 // these inside setSession updaters so the logic is testable without React.
 
+import { diffStats, unifiedDiff } from "@/shared/lib/diff";
 import type { ProblemSession } from "./session-store";
 import type {
   ChatMessage,
@@ -8,6 +9,7 @@ import type {
   OpenTab,
   PendingPatch,
   StreamEnvelope,
+  ToolResultInfo,
 } from "../types";
 
 // Sessions persisted before split panes existed only carry openTabs /
@@ -53,69 +55,138 @@ export function parseToolPath(summary: string): string | null {
   return m ? m[1] : null;
 }
 
-// Converts a tool proposal into UI state. For FileEdit, it combines the
-// current file with old_text/new_text so the editor can preview the full diff.
+// Converts a tool proposal into UI state. For FileEdit the backend sends
+// after_content, the complete file it will write if approved, so the
+// preview shows exactly that. Older events without it fall back to
+// applying old_text/new_text to the editor copy.
 export function patchFromProposal(
   env: StreamEnvelope,
   fileContents: Record<string, string>,
 ): PendingPatch {
-  const summary = String(env.payload.input_summary ?? "");
-  const rawInput = env.payload.input;
+  const payload = env.payload;
+  const summary = String(payload.input_summary ?? "");
+  const rawInput = payload.input;
   const input =
     rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)
       ? (rawInput as Record<string, unknown>)
       : {};
 
+  const eventPath =
+    typeof payload.path === "string" && payload.path ? payload.path : null;
   const inputPath =
     typeof input.path === "string" && input.path ? input.path : null;
-  const path = inputPath ?? parseToolPath(summary);
+  const path = eventPath ?? inputPath ?? parseToolPath(summary);
   const oldContent = path ? (fileContents[path] ?? "") : undefined;
 
   let newContent = oldContent;
+  let proposedContent: string | undefined;
+  let beforeHash: string | undefined;
 
-  if (env.payload.tool === "FileEdit" && path) {
-    if (typeof input.content === "string") {
-      // Backwards compatibility for stored full-file FileEdit calls.
-      newContent = input.content;
-    } else if (typeof input.new_text === "string") {
-      const oldText = typeof input.old_text === "string" ? input.old_text : "";
-
-      if (oldText) {
-        newContent = (oldContent ?? "").replace(oldText, input.new_text);
-      } else {
-        // An empty old_text means that FileEdit is creating a new file.
-        newContent = input.new_text;
-      }
+  if (payload.tool === "FileEdit" && path) {
+    if (typeof payload.after_content === "string") {
+      newContent = payload.after_content;
+      // The server omits before_hash when the proposed file does not exist yet.
+      beforeHash = typeof payload.before_hash === "string" ? payload.before_hash : "";
+    } else {
+      newContent = legacyFileEditPreview(oldContent ?? "", input);
     }
+    proposedContent = newContent;
   }
 
   return {
     sessionId: env.session_id,
-    toolUseId: String(env.payload.tool_use_id ?? ""),
-    tool: String(env.payload.tool ?? ""),
+    toolUseId: String(payload.tool_use_id ?? ""),
+    tool: String(payload.tool ?? ""),
     inputSummary: summary,
     path: path ?? undefined,
     oldContent,
     newContent,
-    auto: env.payload.auto === true,
+    ...(proposedContent !== undefined ? { proposedContent } : {}),
+    ...(beforeHash !== undefined ? { beforeHash } : {}),
+    auto: payload.auto === true,
   };
 }
 
-// Marks the matching tool proposal as resolved. Approved FileEdit content
-// is staged on the message and only applied after a successful tool_result.
+// Preview for events stored before the backend sent after_content.
+function legacyFileEditPreview(
+  current: string,
+  input: Record<string, unknown>,
+): string {
+  if (typeof input.content === "string") return input.content;
+  if (typeof input.new_text !== "string") return current;
+  const newText = input.new_text;
+  const oldText = typeof input.old_text === "string" ? input.old_text : "";
+  // An empty old_text means that FileEdit is creating a new file. The
+  // function replacer keeps "$&"-style patterns in new_text literal.
+  return oldText ? current.replace(oldText, () => newText) : newText;
+}
+
+// What Approve sends: the draft on the modified side of the diff is what
+// the user sees, so if they edited it, approving sends it as a modify.
+export function approveDecision(
+  pending: PendingPatch,
+  draft: string,
+): { kind: "approve" } | { kind: "modify"; modifiedInput: string } {
+  if (
+    pending.tool !== "FileEdit" ||
+    pending.proposedContent === undefined ||
+    draft === pending.proposedContent
+  ) {
+    return { kind: "approve" };
+  }
+  return {
+    kind: "modify",
+    modifiedInput: JSON.stringify({ path: pending.path, content: draft }),
+  };
+}
+
+// +/- line counts for a FileEdit card, from the current draft when there
+// is one (the user may have edited the diff) else from the proposal.
+export function patchStats(
+  pending: PendingPatch,
+  draft: string | undefined,
+): { added: number; removed: number } {
+  if (pending.tool !== "FileEdit") return { added: 0, removed: 0 };
+  const { added, removed } = diffStats(
+    unifiedDiff(pending.oldContent ?? "", draft ?? pending.newContent ?? ""),
+  );
+  return { added, removed };
+}
+
+// Reads a tool_result envelope payload.
+export function parseToolResult(payload: Record<string, unknown>): {
+  toolUseId: string;
+  result: ToolResultInfo;
+} {
+  const result: ToolResultInfo = {
+    summary: String(payload.output_summary ?? ""),
+    isError: payload.is_error === true,
+  };
+  if (typeof payload.duration_ms === "number") {
+    result.durationMs = payload.duration_ms;
+  }
+  if (typeof payload.path === "string" && payload.path) {
+    result.path = payload.path;
+  }
+  // Key-present check: an emptied file arrives as "".
+  if (typeof payload.after_content === "string") {
+    result.afterContent = payload.after_content;
+  }
+  if (typeof payload.after_hash === "string" && payload.after_hash) {
+    result.afterHash = payload.after_hash;
+  }
+  return { toolUseId: String(payload.tool_use_id ?? ""), result };
+}
+
+// Marks the matching tool proposal as resolved.
 export function markPatchResolved(
   messages: ChatMessage[],
   toolUseId: string,
   kind: "approve" | "modify" | "reject",
-  approvedChange?: { path: string; content: string },
 ): ChatMessage[] {
   return messages.map((message) =>
     message.kind === "patch" && message.pending.toolUseId === toolUseId
-      ? {
-          ...message,
-          resolved: { kind },
-          ...(approvedChange ? { approvedChange } : {}),
-        }
+      ? { ...message, resolved: { kind } }
       : message,
   );
 }
@@ -124,58 +195,31 @@ export function markPatchResolved(
 export function attachToolResult(
   messages: ChatMessage[],
   toolUseId: string,
-  result: {
-    summary: string;
-    isError: boolean;
-    durationMs?: number;
-  },
+  result: ToolResultInfo,
 ): ChatMessage[] {
   return messages.map((message) =>
     message.kind === "patch" && message.pending.toolUseId === toolUseId
-      ? {
-          ...message,
-          toolResult: result,
-        }
+      ? { ...message, toolResult: result }
       : message,
   );
 }
 
-// Records a backend tool result and applies a staged FileEdit only when
-// execution succeeded.
+// Records a backend tool result. A successful FileEdit carries the file as
+// the backend wrote it; the editor takes exactly that content, so both
+// sides hold the same file whatever was approved, modified or typed.
 export function applyToolResult(
   session: ProblemSession,
   toolUseId: string,
-  result: {
-    summary: string;
-    isError: boolean;
-    durationMs?: number;
-  },
+  result: ToolResultInfo,
 ): ProblemSession {
-  const messages = attachToolResult(session.messages, toolUseId, result);
-
-  const patchMessage = messages.find(
-    (message) =>
-      message.kind === "patch" && message.pending.toolUseId === toolUseId,
-  );
-
-  const nextSession = {
+  const next = {
     ...session,
-    messages,
+    messages: attachToolResult(session.messages, toolUseId, result),
   };
-
-  if (
-    !result.isError &&
-    patchMessage?.kind === "patch" &&
-    patchMessage.approvedChange
-  ) {
-    return applyFileChange(
-      nextSession,
-      patchMessage.approvedChange.path,
-      patchMessage.approvedChange.content,
-    );
+  if (!result.isError && result.path && result.afterContent !== undefined) {
+    return applyFileChange(next, result.path, result.afterContent);
   }
-
-  return nextSession;
+  return next;
 }
 
 // Applies `fn` to the text message with the given id (patch entries are

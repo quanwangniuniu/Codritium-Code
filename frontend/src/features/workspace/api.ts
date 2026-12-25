@@ -2,6 +2,7 @@
 // shared/api/client.ts.
 import type { StreamEnvelope } from "./types";
 import { API_BASE, apiFetch, apiRequest } from "@/shared/api/client";
+import type { SyncFile } from "./lib/workspace-sync";
 
 export type SessionResp = {
   session_id: string;
@@ -11,6 +12,14 @@ export type SessionResp = {
 };
 
 export type DecisionKind = "approve" | "reject" | "modify";
+
+export type ChatAccepted = {
+  turn_index: number;
+  accepted: boolean;
+  session_id: string;
+  hashes?: Record<string, string>;
+  missing_files?: SyncFile[];
+};
 
 export type TipsMessage = {
   seq: number;
@@ -45,6 +54,7 @@ export const workspaceApi = {
     variant: string;
     codeFiles: Record<string, string>;
     sessionId: string | null;
+    baseHashes?: Record<string, string>;
   }): Promise<{ id: string }> =>
     apiRequest<{ id: string }>("/api/submissions", {
       method: "POST",
@@ -53,16 +63,25 @@ export const workspaceApi = {
         variant: input.variant,
         code_files: input.codeFiles,
         session_id: input.sessionId,
+        base_hashes: input.baseHashes,
       },
     }),
+  // Throws ApiError 409 "workspace_conflict" (body.conflicts) when the
+  // backend changed a file since baseHashes; no turn starts then.
   chat: (
     sessionId: string,
     message: string,
-    files?: Record<string, string>,
-  ): Promise<{ turn_index: number; accepted: boolean; session_id: string }> =>
+    files: Record<string, string>,
+    baseHashes: Record<string, string>,
+  ): Promise<ChatAccepted> =>
     apiRequest("/api/agent/chat", {
       method: "POST",
-      json: { session_id: sessionId, message, files: files ?? {} },
+      json: {
+        session_id: sessionId,
+        message,
+        files,
+        base_hashes: baseHashes,
+      },
     }),
   decision: (
     sessionId: string,

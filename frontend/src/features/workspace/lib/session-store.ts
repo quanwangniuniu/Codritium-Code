@@ -42,6 +42,15 @@ export interface ProblemSession {
   // one-shot "restored from previous session" toast and then clear the flag.
   // Always cleared before persisting.
   restoredFromStorage?: boolean;
+  // Hash of each file as the backend last held it, per backend session
+  // (COD-117). Sent as base_hashes so a sync cannot erase a backend change
+  // the editor has not seen. Hashes for another session id are ignored.
+  serverHashes?: ServerHashes;
+}
+
+export interface ServerHashes {
+  sessionId: string;
+  hashes: Record<string, string>;
 }
 
 function emptySession(): ProblemSession {

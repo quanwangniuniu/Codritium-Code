@@ -11,9 +11,16 @@ export interface DiffLine {
   text: string;
 }
 
+function splitLines(text: string): string[] {
+  const lines = text.split("\n");
+  // The empty suffix after a terminal newline is not a separate line.
+  if (lines.at(-1) === "") lines.pop();
+  return lines;
+}
+
 export function unifiedDiff(before: string, after: string): DiffLine[] {
-  const a = before.split("\n");
-  const b = after.split("\n");
+  const a = splitLines(before);
+  const b = splitLines(after);
   const m = a.length;
   const n = b.length;
 

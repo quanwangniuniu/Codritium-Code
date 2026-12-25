@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useRequireAuth } from "@/features/auth/hooks/useRequireAuth";
 import {
@@ -11,6 +11,7 @@ import { useRunTests } from "../hooks/useRunTests";
 import { applyFileChange } from "../lib/workspace-state";
 import { TestOutputPanel } from "./TestOutputPanel";
 import { AppBar } from "@/features/workspace/components/AppBar";
+import { ConflictCard } from "@/features/workspace/components/ConflictCard";
 import { FloatingPanel } from "@/features/workspace/components/FloatingPanel";
 import { EditorAreaSplit } from "@/features/workspace/components/ide/EditorAreaSplit";
 import { ReadmeBody } from "@/features/workspace/components/ReadmeTab";
@@ -25,7 +26,14 @@ import { useRestoredSessionToast } from "@/features/workspace/hooks/useRestoredS
 import { useSessionEvents } from "@/features/workspace/hooks/useSessionEvents";
 import { useSubmitSolution } from "@/features/workspace/hooks/useSubmitSolution";
 import { useWorkspaceBootstrap } from "@/features/workspace/hooks/useWorkspaceBootstrap";
-import type { PendingPatch } from "@/features/workspace/types";
+import { useWorkspaceSync } from "@/features/workspace/hooks/useWorkspaceSync";
+import {
+  addMissingFiles,
+  type SyncFile,
+} from "@/features/workspace/lib/workspace-sync";
+import { t } from "@/shared/i18n";
+import { toast } from "@/shared/lib/toast";
+import type { PatchDrafts, PendingPatch } from "@/features/workspace/types";
 import { languageForFile } from "@/shared/editor/language";
 import { formatDuration } from "@/shared/format";
 import { Splitter } from "@/shared/ui/Splitter";
@@ -83,6 +91,9 @@ export function WorkspacePage() {
 
   const tests = useRunTests(sessionId, fileContents);
   const testFile = problem?.suggested_test_file;
+  const sync = useWorkspaceSync(session, setSession);
+  const { openConflict, takeRetry } = sync;
+
   const chat = useSessionEvents({
     onTestExecuted: tests.receive,
     sessionId,
@@ -90,7 +101,31 @@ export function WorkspacePage() {
     setSession,
     onProposal: handleProposal,
     onDecided: patches.dropPending,
+    getBaseHashes: sync.getBaseHashes,
+    onConflict: openConflict,
   });
+
+  // Once every conflicted file is resolved, send the held-back message
+  // again (this render already has the resolved files and hashes).
+  const { send: sendChat, busy: chatBusy } = chat;
+  useEffect(() => {
+    if (!sync.retryText || chatBusy) return;
+    const text = takeRetry();
+    if (text) void sendChat(text);
+  }, [sync.retryText, chatBusy, takeRetry, sendChat]);
+
+  const onSend = (text: string) => {
+    if (sync.conflict) {
+      toast.warn(t("sync_resolve_first"));
+      return;
+    }
+    void chat.send(text);
+  };
+
+  const onConflictCompare = (path: string) => {
+    sync.toggleCompare(path);
+    selectFile(path);
+  };
 
   const previewPatch =
     patches.pending.find(
@@ -108,7 +143,29 @@ export function WorkspacePage() {
         original: previewPatch.oldContent!,
         modified: previewPatch.newContent!,
       }
-    : null;
+    : sync.compared
+      ? {
+          toolUseId: `conflict:${sync.compared.path}`,
+          path: sync.compared.path,
+          original: sync.compared.server_content,
+          modified: fileContents[sync.compared.path] ?? "",
+          readOnly: true,
+        }
+      : null;
+
+  // Built from the pending state (not the draft ref) so chat cards
+  // re-render, and their +/- counts follow, whenever a draft changes.
+  const { pending: pendingPatches, resetPendingContent } = patches;
+  const editorFiles = session?.fileContents;
+  const patchDrafts = useMemo<PatchDrafts>(
+    () => ({
+      get: (toolUseId) =>
+        pendingPatches.find((p) => p.toolUseId === toolUseId)?.newContent,
+      reset: resetPendingContent,
+      editorContent: (path) => editorFiles?.[path],
+    }),
+    [pendingPatches, resetPendingContent, editorFiles],
+  );
 
   const { submit, submitting } = useSubmitSolution({
     problem,
@@ -116,9 +173,23 @@ export function WorkspacePage() {
     handle,
     sessionId,
     fileContents,
+    getBaseHashes: sync.getBaseHashes,
+    onConflict: useCallback(
+      (conflicts) => openConflict(conflicts, null),
+      [openConflict],
+    ),
+    onMissingFiles: useCallback(
+      (sid: string, missing: SyncFile[]) =>
+        setSession((prev) => addMissingFiles(prev, sid, missing)),
+      [setSession],
+    ),
   });
 
-  const submitDisabled = submitting || chat.busy || patches.pending.length > 0;
+  const submitDisabled =
+    submitting ||
+    chat.busy ||
+    patches.pending.length > 0 ||
+    sync.conflict !== null;
 
   if (!me) return null;
 
@@ -184,11 +255,24 @@ export function WorkspacePage() {
             fileContents={fileContents}
             fileNames={fileNames}
             messages={messages}
-            onSend={chat.send}
+            onSend={onSend}
+            chatSendDisabled={sync.conflict !== null}
             busy={chat.busy}
             onApply={panes.applyToActiveTab}
             onPatchResolved={patches.resolvePatch}
-            getPendingContent={patches.getPendingContent}
+            patchDrafts={patchDrafts}
+            chatBanner={
+              sync.conflict && (
+                <ConflictCard
+                  conflict={sync.conflict}
+                  comparePath={sync.compared?.path ?? null}
+                  onCompare={onConflictCompare}
+                  onChoose={(path, choice) => {
+                    if (sessionId) sync.choose(sessionId, path, choice);
+                  }}
+                />
+              )
+            }
           />
         </div>
       </div>

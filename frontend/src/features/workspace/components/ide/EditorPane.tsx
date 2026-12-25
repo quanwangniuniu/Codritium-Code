@@ -223,6 +223,7 @@ export function EditorPane({
               const modifiedEditor = editor.getModifiedEditor();
 
               modifiedEditor.onDidChangeModelContent(() => {
+                if (activeDiff.readOnly) return;
                 onDiffPreviewChange?.(
                   activeDiff.toolUseId,
                   modifiedEditor.getValue(),
@@ -231,7 +232,7 @@ export function EditorPane({
             }}
             options={{
               automaticLayout: true,
-              readOnly: false,
+              readOnly: activeDiff.readOnly === true,
               originalEditable: false,
               renderSideBySide: false,
               renderOverviewRuler: true,

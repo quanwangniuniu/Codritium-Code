@@ -11,6 +11,8 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"codritium/backend/internal/sessions"
 )
 
 // ErrNotFound covers both missing rows and other users' rows.
@@ -52,40 +54,42 @@ type Draft struct {
 	SessionID *uuid.UUID
 }
 
-// Create inserts a submission in the grading state.
-func (s Store) Create(ctx context.Context, d Draft) (uuid.UUID, error) {
+// Save stores a new submission or updates an existing one for grading. When
+// attached to a session, closing the session and saving the code commit together.
+func (s Store) Save(ctx context.Context, d Draft, existingID *uuid.UUID) (uuid.UUID, error) {
 	code, err := json.Marshal(d.Code)
 	if err != nil {
 		return uuid.Nil, err
 	}
 	var id uuid.UUID
-	err = s.Pool.QueryRow(ctx, `
-		INSERT INTO submissions (user_id, problem_id, variant, code_files, session_id, status, submitted_at)
-		VALUES ($1, $2, $3, $4::jsonb, $5, 'grading', now()) RETURNING id`,
-		d.UserID, d.ProblemID, d.Variant, string(code), d.SessionID,
-	).Scan(&id)
-	return id, err
-}
-
-// Resubmit moves the user's existing submission id back to grading with
-// new code. ErrNotFound when id is not theirs.
-func (s Store) Resubmit(ctx context.Context, id uuid.UUID, d Draft) error {
-	code, err := json.Marshal(d.Code)
-	if err != nil {
+	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
+		if d.SessionID != nil {
+			if err := sessions.ClaimSubmission(ctx, tx, *d.SessionID, d.UserID); err != nil {
+				return err
+			}
+		}
+		if existingID == nil {
+			return tx.QueryRow(ctx, `
+				INSERT INTO submissions (user_id, problem_id, variant, code_files, session_id, status, submitted_at)
+				VALUES ($1, $2, $3, $4::jsonb, $5, 'grading', now()) RETURNING id`,
+				d.UserID, d.ProblemID, d.Variant, string(code), d.SessionID,
+			).Scan(&id)
+		}
+		err := tx.QueryRow(ctx, `
+			UPDATE submissions SET code_files = $2::jsonb, variant = $3,
+			       session_id = COALESCE($4, session_id), status = 'grading', submitted_at = now()
+			WHERE id = $1 AND user_id = $5 RETURNING id`,
+			*existingID, string(code), d.Variant, d.SessionID, d.UserID,
+		).Scan(&id)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
 		return err
-	}
-	tag, err := s.Pool.Exec(ctx, `
-		UPDATE submissions SET code_files = $2::jsonb, variant = $3,
-		       session_id = COALESCE($4, session_id), status = 'grading', submitted_at = now()
-		WHERE id = $1 AND user_id = $5`,
-		id, string(code), d.Variant, d.SessionID, d.UserID)
+	})
 	if err != nil {
-		return err
+		return uuid.Nil, err
 	}
-	if tag.RowsAffected() == 0 {
-		return ErrNotFound
-	}
-	return nil
+	return id, nil
 }
 
 // Summary is one row of the user's submission list.
