@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import ReactMarkdown from "react-markdown";
 import { Check, ChevronDown, ChevronRight, Sparkles, X } from "lucide-react";
 import { t } from "@/shared/i18n";
@@ -8,7 +8,12 @@ import { useLocale } from "@/shared/i18n/client";
 import { useComposer } from "../hooks/useComposer";
 import { ChatComposer } from "./ChatComposer";
 import { PatchPreview } from "./PatchPreview";
-import type { ChatMessage, PatchMessage, ResolveCallback } from "../types";
+import type {
+  ChatMessage,
+  PatchDrafts,
+  PatchMessage,
+  ResolveCallback,
+} from "../types";
 
 function isPatch(m: ChatMessage): m is PatchMessage {
   return (m as PatchMessage).kind === "patch";
@@ -20,20 +25,31 @@ export function ChatPanel({
   busy,
   onApply,
   onPatchResolved,
-  getPendingContent,
+  patchDrafts,
   availableFiles,
+  banner,
+  sendDisabled,
 }: {
   messages: ChatMessage[];
   onSend: (text: string) => void;
   busy: boolean;
   onApply?: (codeBlock: string) => void;
   onPatchResolved?: ResolveCallback;
-  getPendingContent?: (toolUseId: string) => string | undefined;
+  patchDrafts?: PatchDrafts;
   availableFiles?: string[];
+  // Shown above the composer (e.g. the sync conflict card).
+  banner?: ReactNode;
+  // Keeps typed text but does not send it (e.g. while files are out of sync).
+  sendDisabled?: boolean;
 }) {
   useLocale();
   const scrollRef = useRef<HTMLDivElement>(null);
-  const composer = useComposer({ busy, onSend, files: availableFiles });
+  const composer = useComposer({
+    busy,
+    onSend,
+    files: availableFiles,
+    disabled: sendDisabled,
+  });
 
   useEffect(() => {
     if (scrollRef.current) {
@@ -103,7 +119,7 @@ export function ChatPanel({
                 key={m.id}
                 message={m}
                 onResolved={onPatchResolved}
-                getPendingContent={getPendingContent}
+                drafts={patchDrafts}
               />
             );
           }
@@ -211,6 +227,8 @@ export function ChatPanel({
         })}
       </div>
 
+      {banner}
+
       <ChatComposer
         composer={composer}
         variant="agent"
@@ -224,11 +242,11 @@ export function ChatPanel({
 function PatchTimelineEntry({
   message,
   onResolved,
-  getPendingContent,
+  drafts,
 }: {
   message: PatchMessage;
   onResolved?: ResolveCallback;
-  getPendingContent?: (toolUseId: string) => string | undefined;
+  drafts?: PatchDrafts;
 }) {
   const [expanded, setExpanded] = useState(false);
 
@@ -338,9 +356,9 @@ function PatchTimelineEntry({
   return (
     <PatchPreview
       pending={message.pending}
-      getPendingContent={getPendingContent}
-      onResolved={(toolUseId, kind, result) => {
-        onResolved?.(toolUseId, kind, result);
+      drafts={drafts}
+      onResolved={(toolUseId, kind) => {
+        onResolved?.(toolUseId, kind);
       }}
     />
   );

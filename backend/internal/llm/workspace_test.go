@@ -19,7 +19,7 @@ func TestWorkspace_ConcurrentAccess(t *testing.T) {
 		go func(i int) {
 			defer wg.Done()
 			for j := 0; j < 500; j++ {
-				ws.Merge(map[string]string{fmt.Sprintf("f%d.py", i): "y", "a.py": "z"})
+				ws.MergeChecked(map[string]string{fmt.Sprintf("f%d.py", i): "y", "a.py": "z"}, nil)
 			}
 		}(i)
 		go func() {
@@ -194,5 +194,141 @@ func TestDefaultRegistry_NoHostShell(t *testing.T) {
 	}
 	if _, ok := NewDefaultRegistry().WithHostCommands()["RunCommand"]; !ok {
 		t.Fatal("WithHostCommands should add RunCommand")
+	}
+}
+
+func TestComputeFileEdit(t *testing.T) {
+	cases := []struct {
+		name    string
+		current string
+		exists  bool
+		input   map[string]any
+		want    string
+		wantErr string
+	}{
+		{
+			name:    "replaces one exact block",
+			current: "a\nvalue = 1\nb\n",
+			exists:  true,
+			input:   map[string]any{"old_text": "value = 1", "new_text": "value = 2"},
+			want:    "a\nvalue = 2\nb\n",
+		},
+		{
+			// JS String.replace would expand "$&" to the matched text; the
+			// backend must insert it literally.
+			name:    "keeps dollar patterns literal",
+			current: "TAX = 0.1\n",
+			exists:  true,
+			input:   map[string]any{"old_text": "TAX = 0.1", "new_text": "FMT = '$&'"},
+			want:    "FMT = '$&'\n",
+		},
+		{
+			name:   "creates a new file from new_text",
+			exists: false,
+			input:  map[string]any{"new_text": "print('hi')\n"},
+			want:   "print('hi')\n",
+		},
+		{
+			name:    "legacy content replaces the whole file",
+			current: "old\n",
+			exists:  true,
+			input:   map[string]any{"content": "new\n"},
+			want:    "new\n",
+		},
+		{
+			name:    "old_text not found",
+			current: "a\n",
+			exists:  true,
+			input:   map[string]any{"old_text": "zzz", "new_text": "b"},
+			wantErr: "old_text was not found",
+		},
+		{
+			name:    "old_text matched twice",
+			current: "x = 1\nx = 1\n",
+			exists:  true,
+			input:   map[string]any{"old_text": "x = 1", "new_text": "x = 2"},
+			wantErr: "old_text matched more than once",
+		},
+		{
+			name:    "existing file needs old_text",
+			current: "a\n",
+			exists:  true,
+			input:   map[string]any{"new_text": "b"},
+			wantErr: "old_text required for an existing file",
+		},
+		{
+			name:    "missing file cannot use old_text",
+			exists:  false,
+			input:   map[string]any{"old_text": "a", "new_text": "b"},
+			wantErr: "cannot replace old_text in a file that does not exist",
+		},
+		{
+			name:    "new_text required",
+			current: "a\n",
+			exists:  true,
+			input:   map[string]any{"old_text": "a"},
+			wantErr: "new_text required",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := ComputeFileEdit(tc.current, tc.exists, tc.input)
+			if tc.wantErr != "" {
+				if err == nil || err.Error() != tc.wantErr {
+					t.Fatalf("err=%v want %q", err, tc.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got != tc.want {
+				t.Fatalf("got %q want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestContentHash(t *testing.T) {
+	// sha256("") is a fixed, well-known value; the frontend must match it.
+	if got := ContentHash(""); got != "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855" {
+		t.Fatalf("ContentHash(\"\")=%q", got)
+	}
+	if ContentHash("a") == ContentHash("b") {
+		t.Fatal("different contents must hash differently")
+	}
+
+	workspace := &Workspace{Files: map[string]string{"app.py": "x = 1\n"}}
+	if got, ok := workspace.Hash("app.py"); !ok || got != ContentHash("x = 1\n") {
+		t.Fatalf("Hash(app.py)=%q,%v", got, ok)
+	}
+	if got, ok := workspace.Hash("missing.py"); ok || got != "" {
+		t.Fatalf("Hash(missing.py)=%q,%v want \"\",false", got, ok)
+	}
+}
+
+func TestWorkspaceUpdate_LeavesFileOnError(t *testing.T) {
+	workspace := &Workspace{Files: map[string]string{"app.py": "x = 1\n"}}
+	_, err := workspace.Update("app.py", func(string, bool) (string, error) {
+		return "x = 2\n", fmt.Errorf("refused")
+	})
+	if err == nil {
+		t.Fatal("want the error back")
+	}
+	if got, _ := workspace.Get("app.py"); got != "x = 1\n" {
+		t.Fatalf("file changed to %q on error", got)
+	}
+
+	got, err := workspace.Update("new.py", func(current string, exists bool) (string, error) {
+		if exists || current != "" {
+			t.Fatalf("new.py reported as existing: %q", current)
+		}
+		return "", nil
+	})
+	if err != nil || got != "" {
+		t.Fatalf("Update(new.py)=%q,%v", got, err)
+	}
+	if content, ok := workspace.Get("new.py"); !ok || content != "" {
+		t.Fatalf("new.py=%q,%v want an empty existing file", content, ok)
 	}
 }

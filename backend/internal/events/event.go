@@ -97,6 +97,16 @@ type ToolUseProposed struct {
 	// waiting for a candidate decision (read-class tools like FileRead).
 	// AI Collaboration scoring skips auto rows so the signal stays clean.
 	Auto bool `json:"auto,omitempty"`
+
+	// FileEdit only. Path is the target file. BeforeHash fingerprints the
+	// backend's copy when the edit was proposed ("" for a new file).
+	// AfterContent is the complete file the edit produces if approved, so
+	// the editor previews exactly what the backend will write. It is a
+	// pointer so an empty file is sent as "" rather than left out.
+	Path         string  `json:"path,omitempty"`
+	BeforeHash   string  `json:"before_hash,omitempty"`
+	AfterContent *string `json:"after_content,omitempty"`
+	AfterHash    string  `json:"after_hash,omitempty"`
 }
 
 func (ToolUseProposed) Kind() string   { return "tool_use_proposed" }
@@ -108,6 +118,13 @@ type ToolResult struct {
 	OutputSummary string `json:"output_summary"`
 	OutputHash    string `json:"output_hash,omitempty"`
 	DurationMs    int64  `json:"duration_ms,omitempty"`
+
+	// Successful FileEdit only: the file as the backend actually wrote it.
+	// The editor applies AfterContent instead of recomputing the edit; a
+	// pointer so an emptied file is sent as "" rather than left out.
+	Path         string  `json:"path,omitempty"`
+	AfterContent *string `json:"after_content,omitempty"`
+	AfterHash    string  `json:"after_hash,omitempty"`
 }
 
 func (ToolResult) Kind() string   { return "tool_result" }

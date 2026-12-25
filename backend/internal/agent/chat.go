@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 
 	"codritium/backend/internal/auth"
+	"codritium/backend/internal/llm"
 )
 
 type agentChatRequest struct {
@@ -22,12 +23,24 @@ type agentChatRequest struct {
 	// candidate may have made manual edits in the editor that the
 	// backend hasn't seen via FileEdit tool_results.
 	Files map[string]string `json:"files,omitempty"`
+	// BaseHashes maps each path to the ContentHash of the backend version
+	// the editor last synced with. With it, a file the backend changed
+	// since then (an approved AI edit the editor has not applied) is a
+	// conflict instead of being overwritten. Older clients omit it.
+	BaseHashes map[string]string `json:"base_hashes,omitempty"`
 }
 
 type agentChatResponse struct {
 	TurnIndex int    `json:"turn_index"`
 	Accepted  bool   `json:"accepted"`
 	SessionID string `json:"session_id"`
+	// Hashes is the ContentHash of every backend file once the editor's
+	// files were merged: the editor's next base_hashes.
+	Hashes map[string]string `json:"hashes,omitempty"`
+	// MissingFiles are backend files the editor did not send (e.g. one an
+	// approved FileEdit created); the editor adds them. Only for requests
+	// that sent base_hashes.
+	MissingFiles []llm.SyncFile `json:"missing_files,omitempty"`
 }
 
 // PostAgentChat starts one RunTurn against the candidate's session and
@@ -89,11 +102,24 @@ func (h Handler) postAgentChat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Sync the agent's workspace with the candidate's current state.
-	// The frontend is the source of truth — they may have edited the
-	// editor manually since the last tool_result landed.
-	if len(req.Files) > 0 && agent.Workspace != nil {
-		agent.Workspace.Merge(req.Files)
+	// Sync the agent's workspace with the candidate's current state: the
+	// editor owns manual edits made since the last tool_result, the backend
+	// owns approved AI edits. When both changed a file, start no turn and
+	// return both sides (409) so the candidate decides; nothing is lost.
+	var sync llm.SyncResult
+	if agent.Workspace != nil && (len(req.Files) > 0 || req.BaseHashes != nil) {
+		sync = agent.Workspace.MergeChecked(req.Files, req.BaseHashes)
+		if sync.Sealed {
+			httpx.Error(w, http.StatusConflict, "session_submitted",
+				"This session is being submitted; start a new session to keep chatting.")
+			return
+		}
+		if len(sync.Conflicts) > 0 {
+			httpx.ErrorWith(w, http.StatusConflict, "workspace_conflict",
+				"Some files changed on the server since your editor last synced.",
+				map[string]any{"conflicts": sync.Conflicts})
+			return
+		}
 	}
 
 	// Bump the turn counter up-front (atomically) so concurrent chats
@@ -112,8 +138,10 @@ func (h Handler) postAgentChat(w http.ResponseWriter, r *http.Request) {
 	}()
 
 	httpx.JSON(w, http.StatusAccepted, agentChatResponse{
-		TurnIndex: nextTurn,
-		Accepted:  true,
-		SessionID: sessionID.String(),
+		TurnIndex:    nextTurn,
+		Accepted:     true,
+		SessionID:    sessionID.String(),
+		Hashes:       sync.Hashes,
+		MissingFiles: sync.Missing,
 	})
 }

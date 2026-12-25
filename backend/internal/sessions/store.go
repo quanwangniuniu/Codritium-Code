@@ -134,12 +134,21 @@ func (s Store) Attempted(ctx context.Context, userID uuid.UUID) ([]Attempted, er
 	return out, rows.Err()
 }
 
-// MarkSubmitted closes the session.
-func (s Store) MarkSubmitted(ctx context.Context, id uuid.UUID) error {
-	_, err := s.Pool.Exec(ctx, `
+// ErrAlreadySubmitted means the session cannot accept another submission.
+var ErrAlreadySubmitted = errors.New("session already submitted")
+
+// ClaimSubmission closes the session in the transaction that saves its submission.
+func ClaimSubmission(ctx context.Context, tx pgx.Tx, id, userID uuid.UUID) error {
+	tag, err := tx.Exec(ctx, `
 		UPDATE candidate_sessions SET submitted_at = now()
-		WHERE session_id = $1 AND submitted_at IS NULL`, id)
-	return err
+		WHERE session_id = $1 AND user_id = $2 AND submitted_at IS NULL`, id, userID)
+	if err != nil {
+		return err
+	}
+	if tag.RowsAffected() == 0 {
+		return ErrAlreadySubmitted
+	}
+	return nil
 }
 
 // NextTurn atomically increments total_turns and returns the new value.
