@@ -7,6 +7,9 @@ import {
   ActivityBar,
   type ActivityView,
 } from "@/features/workspace/components/ActivityBar";
+import { useRunTests } from "../hooks/useRunTests";
+import { applyFileChange } from "../lib/workspace-state";
+import { TestOutputPanel } from "./TestOutputPanel";
 import { AppBar } from "@/features/workspace/components/AppBar";
 import { ConflictCard } from "@/features/workspace/components/ConflictCard";
 import { FloatingPanel } from "@/features/workspace/components/FloatingPanel";
@@ -86,10 +89,13 @@ export function WorkspacePage() {
     [addPending, selectFile],
   );
 
+  const tests = useRunTests(sessionId, fileContents);
+  const testFile = problem?.suggested_test_file;
   const sync = useWorkspaceSync(session, setSession);
   const { openConflict, takeRetry } = sync;
 
   const chat = useSessionEvents({
+    onTestExecuted: tests.receive,
     sessionId,
     fileContents,
     setSession,
@@ -193,10 +199,17 @@ export function WorkspacePage() {
     <div className="flex h-screen flex-col">
       <AppBar
         timer={formatDuration(elapsed)}
+        onRun={tests.run}
+        running={tests.running}
+        runDisabled={!sessionId || !fileNames.length || submitDisabled || tests.running}
+        onNewTest={testFile && !(testFile in fileContents) && !submitDisabled && !tests.running ? () => {
+          setSession(prev => applyFileChange(prev, testFile, ""));
+          selectFile(testFile);
+        } : undefined}
         onSubmit={submit}
         problemTitle={problem?.title ?? slug}
         submitting={submitting}
-        submitDisabled={submitDisabled}
+        submitDisabled={submitDisabled || tests.running}
       />
       <div className="flex min-h-0 flex-1">
         <ActivityBar active={activity} onChange={setActivity} />
@@ -208,22 +221,30 @@ export function WorkspacePage() {
           />
         </div>
         <Splitter onResize={handleSideResize} />
-        <div className="relative flex min-h-0 min-w-0 flex-1">
-          <EditorAreaSplit
-            panes={panes.editorPanes}
-            fileContents={fileContents}
-            diffPreview={diffPreview}
-            onDiffPreviewChange={patches.updatePendingContent}
-            readmeMD={problem?.readme_md ?? ""}
-            readmeFloating={readmeFloating}
-            onToggleReadmeFloat={() => setReadmeFloating((v) => !v)}
-            onActivateTab={panes.activateTab}
-            onCloseTab={panes.closeTab}
-            onContentChange={panes.changeContent}
-            onSplitFrom={panes.splitFrom}
-            onClosePane={panes.closePane}
-            canSplit={panes.canSplit}
-            onLayoutChanged={() => panes.restoreFocus()}
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          <div className="relative flex min-h-0 min-w-0 flex-1">
+            <EditorAreaSplit
+              panes={panes.editorPanes}
+              fileContents={fileContents}
+              diffPreview={diffPreview}
+              onDiffPreviewChange={patches.updatePendingContent}
+              readmeMD={problem?.readme_md ?? ""}
+              readmeFloating={readmeFloating}
+              onToggleReadmeFloat={() => setReadmeFloating((v) => !v)}
+              onActivateTab={panes.activateTab}
+              onCloseTab={panes.closeTab}
+              onContentChange={panes.changeContent}
+              onSplitFrom={panes.splitFrom}
+              onClosePane={panes.closePane}
+              canSplit={panes.canSplit}
+              onLayoutChanged={() => panes.restoreFocus()}
+            />
+          </div>
+          <TestOutputPanel
+            key={tests.running ? "running" : tests.latest?.seq}
+            report={tests.latest?.report}
+            running={tests.running}
+            error={tests.error}
           />
         </div>
         <Splitter onResize={handleChatResize} />

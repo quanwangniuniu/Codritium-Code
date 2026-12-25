@@ -35,6 +35,7 @@ import (
 	"codritium/backend/internal/replay"
 	"codritium/backend/internal/sessions"
 	"codritium/backend/internal/submissions"
+	"codritium/backend/internal/testrun"
 	"codritium/backend/internal/tips"
 )
 
@@ -108,6 +109,7 @@ func (a *App) build(ctx context.Context) error {
 	sessionStore := sessions.Store{Pool: pool}
 	sandbox := grader.Sandbox{Python: cfg.Paths.SandboxPython, Script: cfg.Paths.SandboxScript}
 	eventStore := events.NewStore(pool)
+	tests := testrun.Service{Executor: testrun.Pytest{Sandbox: sandbox}, Events: eventStore}
 	text := llm.NewTextBroadcaster()
 	waiter := llm.NewDecisionWaiter()
 
@@ -144,7 +146,7 @@ func (a *App) build(ctx context.Context) error {
 				eventStore,
 				text,
 				waiter,
-				sandbox,
+				tests,
 				tools,
 			),
 		)
@@ -183,11 +185,12 @@ func (a *App) build(ctx context.Context) error {
 			Store:    submissions.Store{Pool: pool},
 			Problems: problemStore,
 			Sessions: sessionStore,
-			Sandbox:  sandbox,
+			Tests:    tests,
 			Grading:  a.grading,
 			Agents:   agentDropper{agents},
 		},
 		agent.Handler{
+			Tests:     tests,
 			Pool:      pool,
 			Registry:  agents,
 			Jailbreak: llm.NewChatJailbreakClassifier(),

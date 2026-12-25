@@ -1,5 +1,6 @@
 // Browser-side endpoints. Transport (credentials, JSON, ApiError) lives in
 // shared/api/client.ts.
+import type { StreamEnvelope } from "./types";
 import { API_BASE, apiFetch, apiRequest } from "@/shared/api/client";
 import type { SyncFile } from "./lib/workspace-sync";
 
@@ -34,6 +35,12 @@ export type TipsStreamCallbacks = {
 };
 
 export const workspaceApi = {
+  runTests: (id: string, files: Record<string, string>, signal: AbortSignal) =>
+    apiRequest<StreamEnvelope>(`/api/sessions/${encodeURIComponent(id)}/tests/run`, {
+      method: "POST",
+      json: { files },
+      signal,
+    }),
   createSession: (
     challengeSlug: string,
     forceNew = false,

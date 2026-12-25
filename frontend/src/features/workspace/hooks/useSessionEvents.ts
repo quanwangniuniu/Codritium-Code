@@ -32,6 +32,7 @@ interface SessionEventsOptions {
   fileContents: Record<string, string>;
   setSession: SetSessionFn;
   onProposal: (patch: PendingPatch) => void;
+  onTestExecuted: (env: StreamEnvelope) => void;
   onDecided: (toolUseId: string) => void;
   // base_hashes to send for this backend session.
   getBaseHashes: (sessionId: string) => Record<string, string>;
@@ -48,6 +49,7 @@ export function useSessionEvents({
   setSession,
   onProposal,
   onDecided,
+  onTestExecuted,
   getBaseHashes,
   onConflict,
 }: SessionEventsOptions) {
@@ -83,6 +85,9 @@ export function useSessionEvents({
           }));
           break;
         }
+        case "test_executed":
+          onTestExecuted(env);
+          break;
         case "tool_result": {
           const { toolUseId, result } = parseToolResult(env.payload);
           if (result.isError && openEdits.current.has(toolUseId)) {
@@ -141,7 +146,7 @@ export function useSessionEvents({
         }
       }
     },
-    [fileContents, streamingAssistantId, setSession, onProposal, onDecided],
+    [fileContents, streamingAssistantId, setSession, onProposal, onDecided, onTestExecuted],
   );
 
   const onTextDelta = useCallback(
