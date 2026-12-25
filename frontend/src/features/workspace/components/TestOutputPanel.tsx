@@ -27,9 +27,10 @@ export function TestOutputPanel({ report, running, error }: {
 }) {
   if (!report && !running && !error) return null;
   const message = diagnostic(report?.error_code);
+  const hideSummary = report?.error_code === "collection_error" && report.cases.length === 0;
   return (
-    <details open className="max-h-[40vh] shrink-0 overflow-auto border-t border-ide-border bg-ide-editor text-xs">
-      <summary className="sticky top-0 cursor-pointer bg-ide-side px-3 py-2 font-semibold">
+    <details open className="max-h-[40vh] shrink-0 overflow-auto border-t border-ide-border bg-ide-editor text-xs text-ide-text">
+      <summary className="sticky top-0 cursor-pointer bg-ide-side px-3 py-2 font-semibold text-ide-text-strong">
         {t("tests_title")}
         <span className="ml-3" role="status">
           {running ? t("tests_running") : error ? t("tests_error") : report && (
@@ -44,7 +45,9 @@ export function TestOutputPanel({ report, running, error }: {
       </summary>
       {!running && (error ? <p role="alert" className="p-3 text-ide-bad">{error}</p> : report && (
         <div className="space-y-2 px-3 py-2">
-          <p>{report.passed} {t("tests_passed")} · {report.failed} {t("tests_failed")} · {report.errors} {t("tests_errors")}</p>
+          {!hideSummary && (
+            <p>{report.passed} {t("tests_passed")} · {report.failed} {t("tests_failed")} · {report.errors} {t("tests_errors")}</p>
+          )}
           {message && <p className="text-ide-bad">{message}</p>}
           {report.cases.map((item, i) => (
             <div key={i} className="mono break-all">
@@ -54,7 +57,7 @@ export function TestOutputPanel({ report, running, error }: {
           ))}
           {(["stdout", "stderr"] as const).map(channel => (
             <div key={channel}>
-              <h4 className="border-t border-ide-border pt-2 font-semibold">{t(`tests_${channel}`)}</h4>
+              <h4 className="border-t border-ide-border pt-2 font-semibold text-ide-text-strong">{t(`tests_${channel}`)}</h4>
               <pre className="mono whitespace-pre-wrap break-words py-1">{report[channel] || "—"}</pre>
             </div>
           ))}
