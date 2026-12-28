@@ -11,12 +11,12 @@ import (
 	"github.com/google/uuid"
 
 	"codritium/backend/internal/auth"
-	"codritium/backend/internal/grader"
 	"codritium/backend/internal/grading"
 	"codritium/backend/internal/llm"
 	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/problems"
 	"codritium/backend/internal/sessions"
+	"codritium/backend/internal/testrun"
 )
 
 // RateLimitPerHour caps new submissions per user per rolling hour. Each
@@ -48,7 +48,7 @@ type Handler struct {
 	Store    Store
 	Problems problems.Store
 	Sessions sessions.Store
-	Sandbox  grading.Sandbox // runs the sample test before accepting
+	Tests    testrun.Service // runs the sample test before accepting
 	Grading  Enqueuer
 	Agents   AgentDropper // optional
 }
@@ -109,22 +109,25 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	// agent, so only the owner may attach it.
 	var sessionID *uuid.UUID
 	if req.SessionID != "" {
-		if id, err := uuid.Parse(req.SessionID); err == nil {
-			session, err := h.Sessions.GetOwned(ctx, id, u)
-			if errors.Is(err, sessions.ErrNotFound) {
-				httpx.NotFound(w, "Session not found.")
-				return
-			}
-			if err != nil {
-				httpx.Internal(w, r, err)
-				return
-			}
-			if session.SubmittedAt != nil {
-				httpx.Error(w, http.StatusConflict, "session_already_submitted", "This session has already been submitted.")
-				return
-			}
-			sessionID = &id
+		id, err := uuid.Parse(req.SessionID)
+		if err != nil || id == uuid.Nil {
+			httpx.BadRequest(w, "invalid_session", "Invalid session.")
+			return
 		}
+		session, err := h.Sessions.GetOwned(ctx, id, u)
+		if errors.Is(err, sessions.ErrNotFound) || (err == nil && session.ChallengeSlug != req.ProblemSlug) {
+			httpx.NotFound(w, "Session not found.")
+			return
+		}
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+		if session.SubmittedAt != nil {
+			httpx.Error(w, http.StatusConflict, "session_already_submitted", "This session has already been submitted.")
+			return
+		}
+		sessionID = &id
 	}
 
 	prob, err := h.Problems.Get(ctx, req.ProblemSlug)
@@ -143,9 +146,11 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	starter := prob.Starter.Variant(req.Variant)
 
-	if !h.passesSampleTest(w, r, prob, starter, req.CodeFiles) {
+	draft := Draft{UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID}
+	if !h.passesSampleTest(w, r, prob, &draft) {
 		return
 	}
+	sessionID = draft.SessionID
 
 	// Check and seal in one step: an AI edit approved in another tab
 	// between an earlier check and this submit cannot be dropped, and none
@@ -181,7 +186,6 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	draft := Draft{UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID}
 	// Reuse the pending submission created during chat when given;
 	// otherwise insert a new one.
 	var existingID *uuid.UUID
@@ -228,18 +232,25 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 // passesSampleTest runs the problem's visible sample test. On failure it
 // writes a 422 with the diagnostic so the candidate can fix it without
 // spending a grader run.
-func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *problems.Problem, starter, code map[string]string) bool {
+func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *problems.Problem, draft *Draft) bool {
 	if prob.SampleTestFilename == nil || prob.SampleTestContent == nil || *prob.SampleTestContent == "" {
 		return true
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
-	res, err := h.Sandbox.RunPytest(ctx, grader.SandboxInput{
-		StarterFiles:       starter,
-		CandidateFiles:     code,
-		HiddenTestFilename: *prob.SampleTestFilename,
-		HiddenTestContent:  *prob.SampleTestContent,
-		TimeoutSec:         15,
+	// Standalone submissions need an event stream for their visible check.
+	if draft.SessionID == nil {
+		id, _, err := h.Sessions.Create(ctx, draft.UserID, prob.Slug, prob.Difficulty)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return false
+		}
+		draft.SessionID = &id
+	}
+	res, _, err := h.Tests.Run(ctx, *draft.SessionID, "candidate", testrun.Request{
+		PreSubmit: true,
+		Files:     draft.Code,
+		Target:    *prob.SampleTestFilename, Sample: *prob.SampleTestContent, TimeoutSec: 15,
 	})
 	if err != nil {
 		log.Printf("[submit] sample test sandbox: %v", err)
@@ -247,13 +258,19 @@ func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *
 			"Couldn't run the sample test. Please try again.", map[string]any{"stage": "sample_test"})
 		return false
 	}
-	if res != nil && res.PassCount < res.Total {
+	if res.Status == "error" {
+		httpx.ErrorWith(w, http.StatusUnprocessableEntity, "sample_test_error", "Sample tests could not complete. Check the test output.", map[string]any{
+			"stage": "sample_test", "reason": res.ErrorCode, "stdout": res.Stdout, "stderr": res.Stderr,
+		})
+		return false
+	}
+	if res.Status != "passed" {
 		httpx.ErrorWith(w, http.StatusUnprocessableEntity, "sample_test_failed",
 			"Fix the sample test before submitting.", map[string]any{
 				"stage":    "sample_test",
 				"filename": *prob.SampleTestFilename,
-				"passed":   res.PassCount,
-				"total":    res.Total,
+				"passed":   res.Passed,
+				"total":    len(res.Cases),
 				"stdout":   res.Stdout,
 				"stderr":   res.Stderr,
 				"advice":   "fix the sample test before submitting",

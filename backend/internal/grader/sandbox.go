@@ -12,6 +12,7 @@ import (
 )
 
 type SandboxInput struct {
+	Visible            bool              `json:"visible,omitempty"`
 	StarterFiles       map[string]string `json:"starter_files"`
 	CandidateFiles     map[string]string `json:"candidate_files"`
 	HiddenTestFilename string            `json:"hidden_test_filename"`
@@ -26,16 +27,19 @@ type TestResult struct {
 }
 
 type SandboxOutput struct {
-	Status      string       `json:"status"`
-	TestResults []TestResult `json:"test_results"`
-	PassCount   int          `json:"pass_count"`
-	FailCount   int          `json:"fail_count"`
-	Total       int          `json:"total"`
-	ExitCode    int          `json:"exit_code"`
-	Stdout      string       `json:"stdout"`
-	Stderr      string       `json:"stderr"`
-	DurationSec float64      `json:"duration_sec"`
-	Error       string       `json:"error,omitempty"`
+	TestOutput      bool         `json:"test_output,omitempty"`
+	CollectionError bool         `json:"collection_error,omitempty"`
+	TimedOut        bool         `json:"timed_out,omitempty"`
+	Status          string       `json:"status"`
+	TestResults     []TestResult `json:"test_results"`
+	PassCount       int          `json:"pass_count"`
+	FailCount       int          `json:"fail_count"`
+	Total           int          `json:"total"`
+	ExitCode        int          `json:"exit_code"`
+	Stdout          string       `json:"stdout"`
+	Stderr          string       `json:"stderr"`
+	DurationSec     float64      `json:"duration_sec"`
+	Error           string       `json:"error,omitempty"`
 }
 
 // Sandbox runs candidate code through the E2B-backed Python wrapper

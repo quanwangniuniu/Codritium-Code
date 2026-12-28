@@ -18,7 +18,7 @@ Input JSON (stdin or first argv):
 Output JSON (stdout):
     {
       "status": "ok" | "error",
-      "test_results": [{"name": "...", "outcome": "passed|failed", "message": "..."}],
+      "test_results": [{"name": "...", "outcome": "passed|failed|error|skipped", "message": "..."}],
       "pass_count": int,
       "fail_count": int,
       "total": int,
@@ -32,36 +32,48 @@ from __future__ import annotations
 
 import json
 import os
-import re
+from pathlib import Path
+import shlex
 import sys
 import time
 
-try:
-    from e2b import Sandbox
-    from e2b.sandbox.commands.command_handle import CommandExitException
-except ImportError as ie:
-    print(json.dumps({"status": "error", "error": f"e2b package import failed: {ie}"}))
-    sys.exit(1)
 
+def build_report(raw: str, run_stdout: str, run_stderr: str, run_exit: int,
+                 elapsed: float, *, visible: bool) -> dict:
+    """Only the structured report determines outcomes. Keep grading excerpts bounded."""
+    report = json.loads(raw)
+    outcomes = report["cases"]
+    if not isinstance(outcomes, dict) or not isinstance(report["collection_error"], bool):
+        raise ValueError("invalid pytest report")
+    if any(status not in ("passed", "failed", "error", "skipped") for status in outcomes.values()):
+        raise ValueError("invalid test outcome")
+    test_results = [{"name": name, "outcome": status} for name, status in outcomes.items()]
+    pass_count = sum(status == "passed" for status in outcomes.values())
+    fail_count = sum(status in ("failed", "error") for status in outcomes.values())
+    total = pass_count + fail_count
 
-def parse_pytest_output(stdout: str) -> tuple[list[dict], int, int]:
-    """Pull individual test outcomes out of pytest's '-v' report."""
-    test_results = []
-    pass_count = 0
-    fail_count = 0
-    # Lines like: tests/test_answer.py::test_basic PASSED [10%]
-    line_re = re.compile(r"^(\S+::\S+)\s+(PASSED|FAILED|ERROR|SKIPPED)", re.M)
-    for m in line_re.finditer(stdout):
-        name, outcome = m.group(1), m.group(2).lower()
-        if outcome in ("passed",):
-            pass_count += 1
-        elif outcome in ("failed", "error"):
-            fail_count += 1
-        test_results.append({"name": name, "outcome": outcome})
-    return test_results, pass_count, fail_count
+    return {
+        "status": "ok",
+        "test_results": test_results,
+        "pass_count": pass_count,
+        "fail_count": fail_count,
+        "total": total,
+        "exit_code": run_exit,
+        "collection_error": report["collection_error"],
+        "stdout": run_stdout if visible else run_stdout[-4000:],
+        "stderr": run_stderr if visible else run_stderr[-2000:],
+        "duration_sec": round(elapsed, 2),
+    }
 
 
 def main() -> int:
+    try:
+        from e2b import Sandbox
+        from e2b.sandbox.commands.command_handle import CommandExitException
+    except ImportError as ie:
+        print(json.dumps({"status": "error", "error": f"e2b package import failed: {ie}"}))
+        sys.exit(1)
+
     if len(sys.argv) > 1:
         with open(sys.argv[1], "r", encoding="utf-8") as f:
             payload = json.load(f)
@@ -114,7 +126,10 @@ def main() -> int:
         if hidden_test_content:
             sbx.files.write(f"{workdir}/{hidden_test_filename}", hidden_test_content)
 
-        # Run pytest verbose with JUnit-style line markers we can parse.
+        # Each invocation gets a fresh sandbox. Keep the runner and report outside discovery.
+        runner = "/tmp/codritium_pytest.py"
+        report_path = "/tmp/codritium_results.json"
+        sbx.files.write(runner, Path(__file__).with_name("pytest_runner.py").read_text(encoding="utf-8"))
         # pytest exits non-zero when any test fails, which e2b SDK raises as
         # CommandExitException. We want the structured output regardless.
         run_stdout = ""
@@ -122,7 +137,7 @@ def main() -> int:
         run_exit = 0
         try:
             run = sbx.commands.run(
-                f"cd {workdir} && python -m pytest {hidden_test_filename} -v --tb=short --no-header",
+                f"cd {workdir} && PYTHONPATH=. python {runner} {report_path} {shlex.quote(hidden_test_filename)}",
                 timeout=timeout_sec,
             )
             run_stdout = run.stdout
@@ -133,24 +148,34 @@ def main() -> int:
             run_stderr = getattr(ce, "stderr", "") or ""
             run_exit = getattr(ce, "exit_code", 1)
 
-        test_results, pass_count, fail_count = parse_pytest_output(run_stdout)
-        total = pass_count + fail_count
+        except Exception as exc:
+            # Only forward the test command streams, never SDK or install diagnostics.
+            print(json.dumps({
+                "status": "error", "error": "test command failed",
+                "timed_out": isinstance(exc, TimeoutError),
+                "test_output": True,
+                "stdout": getattr(exc, "stdout", "") or "",
+                "stderr": getattr(exc, "stderr", "") or "",
+            }))
+            return 1
 
-        result = {
-            "status": "ok",
-            "test_results": test_results,
-            "pass_count": pass_count,
-            "fail_count": fail_count,
-            "total": total,
-            "exit_code": run_exit,
-            "stdout": run_stdout[-4000:],
-            "stderr": run_stderr[-2000:],
-            "duration_sec": round(time.time() - started, 2),
-        }
+        try:
+            result = build_report(
+                sbx.files.read(report_path), run_stdout, run_stderr, run_exit,
+                time.time() - started, visible=payload.get("visible", False),
+            )
+        except Exception:
+            # Missing or invalid reports must never become successful runs.
+            print(json.dumps({
+                "status": "error", "error": "pytest report unavailable",
+                "test_output": True, "stdout": run_stdout, "stderr": run_stderr,
+            }))
+            return 1
         print(json.dumps(result))
         return 0
     except Exception as e:
-        print(json.dumps({"status": "error", "error": f"run: {e}"}))
+        print(json.dumps({"status": "error", "error": f"run: {e}",
+                          "timed_out": isinstance(e, TimeoutError)}))
         return 1
     finally:
         try:

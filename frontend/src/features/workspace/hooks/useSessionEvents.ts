@@ -53,6 +53,7 @@ interface SessionEventsOptions {
   readSession: () => ProblemSession | null;
   // The AI asks for a decision. The proposal itself is in the session.
   onProposal: (patch: PendingPatch) => void;
+  onTestExecuted: (env: StreamEnvelope) => void;
   // base_hashes to send for this backend session.
   getBaseHashes: (sessionId: string) => Record<string, string>;
   // The backend refused the sync (409). The message was not sent; the
@@ -71,6 +72,7 @@ export function useSessionEvents({
   setSession,
   readSession,
   onProposal,
+  onTestExecuted,
   getBaseHashes,
   onConflict,
 }: SessionEventsOptions) {
@@ -141,6 +143,9 @@ export function useSessionEvents({
           if (!patch.auto) onProposal(patch);
           break;
         }
+        case "test_executed":
+          onTestExecuted(env);
+          break;
         case "tool_result": {
           const { toolUseId, result } = parseToolResult(env.payload);
           const { path, afterHash } = result;
@@ -177,6 +182,7 @@ export function useSessionEvents({
       readSession,
       setSession,
       onProposal,
+      onTestExecuted,
       finishTurn,
       show,
     ],

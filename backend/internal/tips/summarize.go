@@ -91,6 +91,9 @@ func SummarizeSessionEvents(ctx context.Context, pool *pgxpool.Pool, sessionID u
 		case "candidate_reverted_edit":
 			reverts++
 		case "test_executed":
+			if automatic, _ := payload["pre_submit"].(bool); automatic {
+				continue
+			}
 			testRuns++
 			hasTestRun = true
 			lastTestPassed = intField(payload, "passed")

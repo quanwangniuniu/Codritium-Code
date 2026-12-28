@@ -10,12 +10,20 @@ import { useLocale } from "@/shared/i18n/client";
 
 export function AppBar({
   timer,
+  onRun,
+  running,
+  runDisabled,
+  onNewTest,
   onSubmit,
   problemTitle,
   submitting,
   submitDisabled,
 }: {
   timer: string;
+  onRun: () => void;
+  running: boolean;
+  runDisabled: boolean;
+  onNewTest?: () => void;
   onSubmit: () => void;
   problemTitle: string;
   submitting: boolean;
@@ -92,6 +100,21 @@ export function AppBar({
       />
 
       <ThemeToggle />
+
+      {onNewTest && (
+        <button onClick={onNewTest} className="text-xs text-ide-text-dim hover:underline">
+          {t("tests_create")}
+        </button>
+      )}
+      <button
+        onClick={onRun}
+        disabled={runDisabled}
+        aria-busy={running}
+        className="inline-flex items-center gap-1.5 rounded border border-ide-border px-3 py-1 text-xs font-semibold text-ide-good disabled:opacity-50"
+      >
+        <Play size={12} />
+        {running ? t("tests_running") : t("tests_run")}
+      </button>
 
       <button
         onClick={onSubmit}
