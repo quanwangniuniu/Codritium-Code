@@ -6,6 +6,7 @@
 //   - a user message containing E2E_CODE: a code block, which the chat can
 //     put into the open file;
 //   - a user message containing E2E_READ: a FileRead of excel_serial.py;
+//   - a user message containing E2E_TESTS: a RunTests of excel_serial.py;
 //   - a user message containing E2E_SLOW: "w1 w2 … w20", a word at a time
 //     over about 2.5 seconds;
 //   - a user message containing E2E_PAUSE: "w1 … w10", and after a
@@ -67,6 +68,12 @@ function reply(messages) {
     return {
       content: "",
       tool_calls: [{ function: { name: "FileRead", arguments: { path: EDIT_PATH } } }],
+    };
+  }
+  if (text.includes("E2E_TESTS")) {
+    return {
+      content: "",
+      tool_calls: [{ function: { name: "RunTests", arguments: { path: EDIT_PATH } } }],
     };
   }
   return { content: "Okay." };

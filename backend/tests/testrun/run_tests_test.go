@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"codritium/backend/internal/agent"
 	"codritium/backend/internal/auth"
@@ -79,6 +80,54 @@ func TestSharedTestRuns(t *testing.T) {
 		if env.Kind != "test_executed" || report.Trigger != trigger || report.Stderr != "warning" || (i == 0 && env.Seq != response.Seq) {
 			t.Fatalf("bad event %+v", env)
 		}
+	}
+}
+
+// endedRun ends the run's context before it returns.
+type endedRun struct {
+	end    func()
+	report events.TestExecuted
+}
+
+func (f endedRun) Execute(context.Context, testrun.Request) events.TestExecuted {
+	f.end()
+	return f.report
+}
+
+// A run that was stopped halfway has no result. One that had finished, or that
+// ran out of time, has.
+func TestStoppedRunIsNotRecorded(t *testing.T) {
+	pool := testutil.Pool(t)
+	owner := testutil.NewUser(t, pool, "user")
+	store := events.NewStore(pool)
+	exit := 0
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		report  events.TestExecuted
+		want    int
+	}{
+		{"stopped halfway", time.Hour, events.TestExecuted{Status: "error", ErrorCode: "sandbox_error"}, 0},
+		{"stopped after it finished", time.Hour, events.TestExecuted{Status: "passed", ExitCode: &exit}, 1},
+		{"timed out", 0, events.TestExecuted{Status: "error", ErrorCode: "timeout"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := testutil.NewSession(t, pool, owner, "22-build-rate-limiter-middleware", "medium")
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			svc := testrun.Service{Executor: endedRun{end: cancel, report: tc.report}, Events: store}
+			_, _, err := svc.Run(ctx, id, "agent", testrun.Request{})
+			if (err == nil) != (tc.want == 1) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			recorded, err := store.Since(t.Context(), id, 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recorded) != tc.want {
+				t.Fatalf("got %d events, want %d", len(recorded), tc.want)
+			}
+		})
 	}
 }
 
