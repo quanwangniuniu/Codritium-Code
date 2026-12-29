@@ -99,10 +99,25 @@ export function getRaw<T>(key: string): T | null {
   }
 }
 
+// Writes everything still waiting. A page that is refreshed or closed takes its
+// timers with it, and while an AI reply streams in they never get to fire.
+let flushesOnLeave = false;
+function flushPendingWrites(): void {
+  for (const [key, { value, timer }] of pendingWrites) {
+    window.clearTimeout(timer);
+    writeOrEvict(key, value);
+  }
+  pendingWrites.clear();
+}
+
 // Debounced write — multiple putRaw calls within DEBOUNCE_MS for the same
 // key coalesce; only the latest value reaches localStorage.
 export function putRaw(key: string, value: unknown): void {
   if (typeof window === "undefined") return;
+  if (!flushesOnLeave) {
+    flushesOnLeave = true;
+    window.addEventListener("pagehide", flushPendingWrites);
+  }
   const existing = pendingWrites.get(key);
   if (existing) window.clearTimeout(existing.timer);
   const timer = window.setTimeout(() => {

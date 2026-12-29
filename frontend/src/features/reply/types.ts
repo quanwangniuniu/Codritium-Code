@@ -2,7 +2,7 @@
 // either an authored official walkthrough (solutions_replies row) or the
 // candidate's own session (session_events rows transformed to this shape).
 //
-// Source of truth for the 16 kinds is backend/internal/events/event.go.
+// Source of truth for the kinds is KnownKinds in backend/internal/events/event.go.
 // Surface kinds render as visible cards. Collapse kinds are stripped by
 // the transform layer — they are useful for grading but noisy for replay.
 
@@ -24,7 +24,9 @@ export type ReplyKind =
   // collapse — transient / internal, hidden in the replay UI
   | "compact_triggered"
   | "first_message_classified"
-  | "ai_output_read";
+  | "ai_output_read"
+  | "decision_timed_out"
+  | "turn_interrupted";
 
 export interface ReplyEnvelope {
   session_id: string;

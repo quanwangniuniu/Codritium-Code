@@ -181,3 +181,127 @@ func TestDecision_IsValid(t *testing.T) {
 		}
 	}
 }
+
+type waitOutcome struct {
+	d   Decision
+	err error
+}
+
+// startWait runs Wait in the background and returns once it is registered.
+func startWait(ctx context.Context, w *DecisionWaiter, id string) <-chan waitOutcome {
+	got := make(chan waitOutcome, 1)
+	go func() {
+		d, err := w.Wait(ctx, id)
+		got <- waitOutcome{d, err}
+	}()
+	for !w.Pending(id) {
+		time.Sleep(time.Microsecond)
+	}
+	return got
+}
+
+// Two tabs, or a double click: the second decision must be refused, not
+// accepted and thrown away.
+func TestDecisionWaiter_OnlyTheFirstDecisionIsAccepted(t *testing.T) {
+	w := NewDecisionWaiter()
+	for i := 0; i < 1000; i++ {
+		got := startWait(context.Background(), w, "tu")
+		if !w.Notify("tu", Decision{Kind: "approve"}) {
+			t.Fatalf("round %d: first decision refused", i)
+		}
+		for j := 0; j < 20; j++ { // through the moment Wait wakes up
+			if w.Notify("tu", Decision{Kind: "reject"}) {
+				t.Fatalf("round %d: a second decision was accepted", i)
+			}
+		}
+		if out := <-got; out.err != nil || out.d.Kind != "approve" {
+			t.Fatalf("round %d: Wait = %+v, %v; want the first decision", i, out.d, out.err)
+		}
+	}
+}
+
+func TestDecisionWaiter_ConcurrentDecisionsHaveOneWinner(t *testing.T) {
+	w := NewDecisionWaiter()
+	kinds := []string{"approve", "reject", "modify"}
+	for i := 0; i < 500; i++ {
+		got := startWait(context.Background(), w, "tu")
+		var accepted sync.Map
+		var wins atomic.Int32
+		var wg sync.WaitGroup
+		for _, kind := range kinds {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if w.Notify("tu", Decision{Kind: kind}) {
+					accepted.Store(kind, true)
+					wins.Add(1)
+				}
+			}()
+		}
+		wg.Wait()
+		out := <-got
+		if _, ok := accepted.Load(out.d.Kind); wins.Load() != 1 || !ok {
+			t.Fatalf("round %d: %d decisions accepted, Wait got %q", i, wins.Load(), out.d.Kind)
+		}
+	}
+}
+
+// A finished Wait must not remove a newer Wait registered under its id.
+func TestDecisionWaiter_OldWaitLeavesANewerRegistration(t *testing.T) {
+	for _, cancelled := range []bool{false, true} {
+		w := NewDecisionWaiter()
+		ctx, cancel := context.WithCancel(context.Background())
+		old := startWait(ctx, w, "tu")
+
+		// While the old Wait cannot get the lock: its decision is accepted
+		// and the id is registered again.
+		w.mu.Lock()
+		oldCh := w.pending["tu"]
+		delete(w.pending, "tu")
+		oldCh <- Decision{Kind: "approve"}
+		newer := make(chan Decision, 1)
+		w.pending["tu"] = newer
+		if cancelled {
+			cancel()
+		}
+		time.Sleep(10 * time.Millisecond)
+		w.mu.Unlock()
+
+		if out := <-old; out.err != nil || out.d.Kind != "approve" {
+			t.Fatalf("cancelled=%v: old Wait = %+v, %v", cancelled, out.d, out.err)
+		}
+		if !w.Notify("tu", Decision{Kind: "reject"}) {
+			t.Fatalf("cancelled=%v: the old Wait removed the newer registration", cancelled)
+		}
+		if d := <-newer; d.Kind != "reject" {
+			t.Fatalf("cancelled=%v: newer Wait got %q", cancelled, d.Kind)
+		}
+		cancel()
+	}
+}
+
+// A candidate told "accepted" may not have the decision thrown away because
+// the timeout fired at the same moment.
+func TestDecisionWaiter_DecisionAtTheDeadlineIsNotLost(t *testing.T) {
+	w := NewDecisionWaiter()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	got := startWait(ctx, w, "tu")
+
+	// The deadline passes first, but Notify reaches the lock before Wait.
+	w.mu.Lock()
+	accepted := make(chan bool, 1)
+	go func() { accepted <- w.Notify("tu", Decision{Kind: "approve"}) }()
+	time.Sleep(20 * time.Millisecond)
+	cancel()
+	time.Sleep(20 * time.Millisecond)
+	w.mu.Unlock()
+
+	ok, out := <-accepted, <-got
+	if ok != (out.err == nil) {
+		t.Fatalf("Notify accepted=%v but Wait = %+v, %v", ok, out.d, out.err)
+	}
+	if w.Pending("tu") || w.Notify("tu", Decision{Kind: "approve"}) {
+		t.Fatal("the id is still pending after Wait returned")
+	}
+}

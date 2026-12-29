@@ -82,8 +82,8 @@ func (r *AgentRegistry) GetOrCreate(ctx context.Context, sessionID uuid.UUID, ch
 }
 
 // Drop forgets the Agent for sessionID (e.g. when the session is
-// submitted), cancels any turn it is still running, and removes its
-// scratch directory. Safe to call when no Agent is cached.
+// submitted), cancels any turn it is still running, and removes its reply
+// text and scratch directory. Safe to call when no Agent is cached.
 func (r *AgentRegistry) Drop(sessionID uuid.UUID) {
 	r.mu.Lock()
 	a, ok := r.agents[sessionID]
@@ -93,6 +93,9 @@ func (r *AgentRegistry) Drop(sessionID uuid.UUID) {
 		return
 	}
 	a.Close()
+	if a.Text != nil {
+		a.Text.Forget(sessionID)
+	}
 	if a.TmpFS == nil {
 		return
 	}

@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"codritium/backend/internal/auth"
+	"codritium/backend/internal/events"
 	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/problems"
 )
@@ -13,6 +14,10 @@ import (
 type Handler struct {
 	Store    Store
 	Problems problems.Store
+	Events   *events.Store
+	// MaxQueuedTurns is the agent's limit on waiting chat messages, passed
+	// on so the editor's own queue follows the same setting.
+	MaxQueuedTurns int
 }
 
 func (h Handler) Routes(rt *httpx.Router) {
@@ -31,6 +36,14 @@ type startResponse struct {
 	Created     bool   `json:"created"`
 	StartedAt   string `json:"started_at"`
 	ChallengeID string `json:"challenge_id"`
+	// MaxQueuedTurns is how many chat messages may wait while the AI works
+	// on another (AGENT_MAX_QUEUED_TURNS).
+	MaxQueuedTurns int `json:"max_queued_turns"`
+	// LastSeq is the session's newest event at this moment, 0 in a new session.
+	// An editor that has followed none of the session yet asks its event stream
+	// for what comes after it, so it misses nothing that happens before the
+	// stream is connected.
+	LastSeq int64 `json:"last_seq"`
 }
 
 // start resumes the caller's unsubmitted session for the problem from the
@@ -66,7 +79,15 @@ func (h Handler) start(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if found {
-			httpx.JSON(w, http.StatusOK, startResponse{SessionID: id.String(), StartedAt: startedAt, ChallengeID: p.Slug})
+			lastSeq, err := h.Events.LastSeq(r.Context(), id)
+			if err != nil {
+				httpx.Internal(w, r, err)
+				return
+			}
+			httpx.JSON(w, http.StatusOK, startResponse{
+				SessionID: id.String(), StartedAt: startedAt, ChallengeID: p.Slug, MaxQueuedTurns: h.MaxQueuedTurns,
+				LastSeq: lastSeq,
+			})
 			return
 		}
 	}
@@ -75,7 +96,9 @@ func (h Handler) start(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	httpx.JSON(w, http.StatusOK, startResponse{SessionID: id.String(), Created: true, StartedAt: startedAt, ChallengeID: p.Slug})
+	httpx.JSON(w, http.StatusOK, startResponse{
+		SessionID: id.String(), Created: true, StartedAt: startedAt, ChallengeID: p.Slug, MaxQueuedTurns: h.MaxQueuedTurns,
+	})
 }
 
 // attempted lists problems the caller has opened, most recent first.

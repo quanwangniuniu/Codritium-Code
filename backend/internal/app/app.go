@@ -148,6 +148,10 @@ func (a *App) build(ctx context.Context) error {
 				waiter,
 				tests,
 				tools,
+				agent.Limits{
+					DecisionTimeout: time.Duration(cfg.AgentDecisionTimeoutSec) * time.Second,
+					MaxQueuedTurns:  cfg.AgentMaxQueuedTurns,
+				},
 			),
 		)
 	}
@@ -180,7 +184,7 @@ func (a *App) build(ctx context.Context) error {
 		health{},
 		account.Handler{Pool: pool},
 		problems.Handler{Store: problemStore},
-		sessions.Handler{Store: sessionStore, Problems: problemStore},
+		sessions.Handler{Store: sessionStore, Problems: problemStore, Events: eventStore, MaxQueuedTurns: cfg.AgentMaxQueuedTurns},
 		submissions.Handler{
 			Store:    submissions.Store{Pool: pool},
 			Problems: problemStore,

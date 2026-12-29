@@ -62,8 +62,9 @@ func NewDecisionWaiter() *DecisionWaiter {
 var ErrDuplicate = errors.New("decision_waiter: duplicate tool_use_id")
 
 // Wait blocks until Notify is called for toolUseID, or ctx is cancelled.
-// On context cancellation the entry is cleaned up so a late Notify is a
-// no-op rather than leaking the channel.
+// Whoever removes the pending entry settles the outcome: Notify when it
+// accepts a decision, Wait when it gives up. So a decision Notify accepted
+// always reaches Wait, even at the deadline.
 func (w *DecisionWaiter) Wait(ctx context.Context, toolUseID string) (Decision, error) {
 	ch := make(chan Decision, 1)
 
@@ -75,33 +76,43 @@ func (w *DecisionWaiter) Wait(ctx context.Context, toolUseID string) (Decision, 
 	w.pending[toolUseID] = ch
 	w.mu.Unlock()
 
-	defer w.clear(toolUseID)
-
 	select {
 	case d := <-ch:
 		return d, nil
 	case <-ctx.Done():
-		return Decision{}, ctx.Err()
+		if w.withdraw(toolUseID, ch) {
+			return Decision{}, ctx.Err()
+		}
+		return <-ch, nil // Notify got there first; its decision is buffered
 	}
+}
+
+// withdraw removes this Wait's own entry and reports whether it was still
+// there. The same id may already belong to a newer Wait, which must stay.
+func (w *DecisionWaiter) withdraw(toolUseID string, ch chan Decision) bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if w.pending[toolUseID] != ch {
+		return false
+	}
+	delete(w.pending, toolUseID)
+	return true
 }
 
 // Notify delivers a decision to a pending Wait. Returns true on success;
 // false when no Wait is pending for that id (already notified, never
-// registered, or ctx already cancelled).
+// registered, or ctx already cancelled). Only the first decision is
+// accepted: it removes the entry in the same locked step.
 func (w *DecisionWaiter) Notify(toolUseID string, d Decision) bool {
 	w.mu.Lock()
+	defer w.mu.Unlock()
 	ch, ok := w.pending[toolUseID]
-	w.mu.Unlock()
 	if !ok {
 		return false
 	}
-	select {
-	case ch <- d:
-		return true
-	default:
-		// channel already buffered or closed — treat as already notified
-		return false
-	}
+	delete(w.pending, toolUseID)
+	ch <- d // buffered, and this is its only send: never blocks
+	return true
 }
 
 // Pending reports whether a Wait is currently outstanding. Useful for
@@ -111,10 +122,4 @@ func (w *DecisionWaiter) Pending(toolUseID string) bool {
 	defer w.mu.Unlock()
 	_, ok := w.pending[toolUseID]
 	return ok
-}
-
-func (w *DecisionWaiter) clear(toolUseID string) {
-	w.mu.Lock()
-	delete(w.pending, toolUseID)
-	w.mu.Unlock()
 }

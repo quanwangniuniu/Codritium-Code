@@ -117,6 +117,11 @@ func (s Service) Run(ctx context.Context, id uuid.UUID, trigger string, req Requ
 	}
 	start := time.Now()
 	result := s.Executor.Execute(ctx, req)
+	// Stopped before pytest finished (Stop, or the page was left): there is no
+	// result to record. A run that timed out is one.
+	if result.ExitCode == nil && errors.Is(ctx.Err(), context.Canceled) {
+		return result, events.Envelope{}, ctx.Err()
+	}
 	result.Trigger = trigger
 	result.DurationMs = time.Since(start).Milliseconds()
 	result.PreSubmit = req.PreSubmit

@@ -19,6 +19,8 @@ export interface EditorPaneState {
 export interface PendingPatch {
   // Session the tool call belongs to; the backend checks the caller owns it.
   sessionId: string;
+  // Backend turn that proposed it; missing on cards saved before COD-118.
+  turnIndex?: number;
   toolUseId: string;
   tool: string; // "FileEdit" | "FileRead" | "RunTests" | ...
   inputSummary: string;
@@ -58,13 +60,16 @@ export interface EditorDiffPreview {
 // only when the tool_result arrives with the content the backend wrote.
 export type ResolveCallback = (toolUseId: string, kind: DecisionKind) => void;
 
-// Draft access for a pending FileEdit card (owned by usePendingPatches).
+// Draft access for a pending FileEdit card (see usePendingPatches).
 export interface PatchDrafts {
   get: (toolUseId: string) => string | undefined;
   // Puts the draft back to the proposed content (Modify -> Cancel).
   reset: (toolUseId: string) => void;
   // The editor's current copy of a file, for the before_hash check.
   editorContent: (path: string) => string | undefined;
+  // Call before sending an approval: remembers the editor's copy the user
+  // approved it over.
+  approving: (toolUseId: string) => void;
 }
 
 // Backend tool execution result. For a successful FileEdit it carries the
@@ -86,13 +91,30 @@ export type TextMessage = {
   role: "user" | "assistant";
   content: string;
   streaming?: boolean;
+  // A reply of the AI: the backend turn that writes it, known once the message
+  // was accepted. Saved with the reply, so a page that comes back while the
+  // turn runs goes on filling this one.
+  turn?: { sessionId: string; index: number };
+  // Set when the turn behind this reply was cut short.
+  interrupted?: InterruptCause;
 };
+
+// Why a turn ended early (turn_interrupted.cause).
+export type InterruptCause = "candidate_stop" | "error";
+
+// How a proposal ended: the candidate's decision, "expired" when none came
+// before the backend's timeout, or "cancelled" when its turn ended first.
+export type PatchOutcome = DecisionKind | "expired" | "cancelled";
 
 export type PatchMessage = {
   kind: "patch";
   id: string;
   pending: PendingPatch;
-  resolved?: { kind: "approve" | "modify" | "reject" };
+  resolved?: { kind: PatchOutcome };
+  // FileEdit, from approval to result: the editor's copy of the file when the
+  // user approved. If it differs by the time the result arrives, they went on
+  // editing (see editedSinceApproval).
+  editorAtApproval?: string;
   toolResult?: ToolResultInfo;
 };
 
@@ -105,4 +127,18 @@ export interface StreamEnvelope {
   kind: string;
   emitted_at: string;
   payload: Record<string, unknown>;
+}
+
+// The stream has sent everything that happened before it connected ("ready").
+export interface StreamReady {
+  // Turns that are running or waiting on the backend.
+  open_turns: number[];
+}
+
+// A piece of a turn's reply from the same stream ("message").
+export interface ReplyChunk {
+  turn_index: number;
+  text: string;
+  // The reply from its beginning; replaces what came before.
+  start?: boolean;
 }

@@ -2,22 +2,27 @@
 
 import { useEffect, useRef, useState } from "react";
 import { workspaceApi } from "@/features/workspace/api";
-import type { StreamEnvelope } from "../types";
+import type { ReplyChunk, StreamEnvelope, StreamReady } from "../types";
 
 export interface UseSessionStreamOpts {
-  onEnvelope?: (env: StreamEnvelope) => void;
-  onTextDelta?: (delta: string) => void;
+  // Called for every connection. Returns the seq of the last event the caller
+  // applied; the stream goes on from there. Undefined: from now.
+  onConnect: () => number | undefined;
+  // The caller now has everything from before this connection.
+  onReady: (ready: StreamReady) => void;
+  onEnvelope: (env: StreamEnvelope) => void;
+  onReplyText: (chunk: ReplyChunk) => void;
 }
 
 // useSessionStream opens a single EventSource to
-// GET /api/sessions/{id}/stream and demultiplexes the two SSE event
-// types — "agent_event" (structured envelopes) and "message" (free
-// assistant text). Both reach the caller through optional callbacks so
-// downstream state stays caller-owned. Auto-reconnect with backoff on
-// error; idempotent close on unmount; idle when sessionId is null.
+// GET /api/sessions/{id}/stream and demultiplexes its SSE event types —
+// "agent_event" (structured envelopes), "message" (assistant text) and
+// "ready" (caught up with the backend). They reach the caller through callbacks so
+// downstream state stays caller-owned. Auto-reconnect on error;
+// idempotent close on unmount; idle when sessionId is null.
 export function useSessionStream(
   sessionId: string | null,
-  opts: UseSessionStreamOpts = {},
+  opts: UseSessionStreamOpts,
 ): { connected: boolean } {
   const [connected, setConnected] = useState(false);
   const esRef = useRef<EventSource | null>(null);
@@ -34,7 +39,10 @@ export function useSessionStream(
 
     const connect = () => {
       if (cancelled) return;
-      const es = new EventSource(workspaceApi.streamURL(sessionId), { withCredentials: true });
+      const es = new EventSource(
+        workspaceApi.streamURL(sessionId, optsRef.current.onConnect()),
+        { withCredentials: true },
+      );
       esRef.current = es;
 
       es.onopen = () => setConnected(true);
@@ -43,22 +51,17 @@ export function useSessionStream(
         es.close();
         if (!cancelled) retry = setTimeout(connect, 1500);
       };
-      es.addEventListener("agent_event", (e) => {
-        try {
-          const env = JSON.parse((e as MessageEvent).data) as StreamEnvelope;
-          optsRef.current.onEnvelope?.(env);
-        } catch {
-          /* ignore malformed */
-        }
-      });
-      es.addEventListener("message", (e) => {
-        try {
-          const { text } = JSON.parse((e as MessageEvent).data) as { text: string };
-          if (text) optsRef.current.onTextDelta?.(text);
-        } catch {
-          /* ignore */
-        }
-      });
+      const on = <T,>(type: string, handle: (data: T) => void) =>
+        es.addEventListener(type, (e) => {
+          try {
+            handle(JSON.parse((e as MessageEvent).data) as T);
+          } catch (err) {
+            console.error(`session stream: bad ${type}:`, err);
+          }
+        });
+      on<StreamReady>("ready", (ready) => optsRef.current.onReady(ready));
+      on<StreamEnvelope>("agent_event", (env) => optsRef.current.onEnvelope(env));
+      on<ReplyChunk>("message", (chunk) => optsRef.current.onReplyText(chunk));
     };
 
     connect();

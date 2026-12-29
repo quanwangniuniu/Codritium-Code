@@ -2,9 +2,11 @@ package testrun_test
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 
 	"codritium/backend/internal/agent"
 	"codritium/backend/internal/auth"
@@ -31,8 +33,6 @@ func TestSharedTestRuns(t *testing.T) {
 	fixture := &visibleFixture{}
 	svc := testrun.Service{Executor: fixture, Events: store}
 	mux := routes(agent.Handler{Pool: pool, Tests: svc})
-	ch := make(chan events.Envelope, 4)
-	defer store.Subscribe(id, ch)()
 	send := func(u *auth.User, body string) *httptest.ResponseRecorder {
 		return testutil.Call(t, mux, http.MethodPost, "/api/sessions/"+id.String()+"/tests/run", nil, u, body)
 	}
@@ -50,7 +50,7 @@ func TestSharedTestRuns(t *testing.T) {
 		t.Fatalf("%d %s", rr.Code, rr.Body)
 	}
 	response := testutil.Decode[events.Envelope](t, rr)
-	factory := agent.NewFactory(problems.Store{Pool: pool}, nil, store, nil, nil, svc, nil)
+	factory := agent.NewFactory(problems.Store{Pool: pool}, nil, store, nil, nil, svc, nil, agent.Limits{})
 	assistant, err := factory(t.Context(), id, slug)
 	if err != nil {
 		t.Fatal(err)
@@ -64,15 +64,70 @@ func TestSharedTestRuns(t *testing.T) {
 	if len(fixture.calls) != 2 || fixture.calls[0].Files["solution.py"] != "latest" || fixture.calls[0].Sample != "" || fixture.calls[1].Target != "test_a.py" {
 		t.Fatal("expected two visible snapshots")
 	}
-	if len(ch) != 2 {
-		t.Fatalf("expected exactly two events, got %d", len(ch))
+	recorded, err := store.Since(t.Context(), id, 0, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(recorded) != 2 {
+		t.Fatalf("expected exactly two events, got %d", len(recorded))
 	}
 	for i, trigger := range []string{"candidate", "agent"} {
-		env := <-ch
-		report := env.Payload.(events.TestExecuted)
+		env := recorded[i]
+		var report events.TestExecuted
+		if err := json.Unmarshal(env.Payload.(json.RawMessage), &report); err != nil {
+			t.Fatal(err)
+		}
 		if env.Kind != "test_executed" || report.Trigger != trigger || report.Stderr != "warning" || (i == 0 && env.Seq != response.Seq) {
 			t.Fatalf("bad event %+v", env)
 		}
+	}
+}
+
+// endedRun ends the run's context before it returns.
+type endedRun struct {
+	end    func()
+	report events.TestExecuted
+}
+
+func (f endedRun) Execute(context.Context, testrun.Request) events.TestExecuted {
+	f.end()
+	return f.report
+}
+
+// A run that was stopped halfway has no result. One that had finished, or that
+// ran out of time, has.
+func TestStoppedRunIsNotRecorded(t *testing.T) {
+	pool := testutil.Pool(t)
+	owner := testutil.NewUser(t, pool, "user")
+	store := events.NewStore(pool)
+	exit := 0
+	for _, tc := range []struct {
+		name    string
+		timeout time.Duration
+		report  events.TestExecuted
+		want    int
+	}{
+		{"stopped halfway", time.Hour, events.TestExecuted{Status: "error", ErrorCode: "sandbox_error"}, 0},
+		{"stopped after it finished", time.Hour, events.TestExecuted{Status: "passed", ExitCode: &exit}, 1},
+		{"timed out", 0, events.TestExecuted{Status: "error", ErrorCode: "timeout"}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			id := testutil.NewSession(t, pool, owner, "22-build-rate-limiter-middleware", "medium")
+			ctx, cancel := context.WithTimeout(t.Context(), tc.timeout)
+			defer cancel()
+			svc := testrun.Service{Executor: endedRun{end: cancel, report: tc.report}, Events: store}
+			_, _, err := svc.Run(ctx, id, "agent", testrun.Request{})
+			if (err == nil) != (tc.want == 1) {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			recorded, err := store.Since(t.Context(), id, 0, 10)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(recorded) != tc.want {
+				t.Fatalf("got %d events, want %d", len(recorded), tc.want)
+			}
+		})
 	}
 }
 

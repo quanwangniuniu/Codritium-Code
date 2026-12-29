@@ -3,6 +3,7 @@ package agent
 import (
 	"context"
 	"log"
+	"time"
 
 	"github.com/google/uuid"
 
@@ -22,10 +23,16 @@ func (g sessionRunner) RunPytest(ctx context.Context, files map[string]string, t
 	return report, err
 }
 
+// Limits bound how long and how much one session's agent may hold up.
+type Limits struct {
+	DecisionTimeout time.Duration // a proposal waiting for the candidate
+	MaxQueuedTurns  int           // messages waiting behind the running one
+}
+
 // NewFactory builds the AgentRegistry factory: a fresh Agent per session,
 // with the problem's starter files as its workspace and the hidden test
 // protected by deny rules.
-func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, tests testrun.Service, tools llm.Registry) llm.AgentFactory {
+func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, tests testrun.Service, tools llm.Registry, limits Limits) llm.AgentFactory {
 	return func(ctx context.Context, sessionID uuid.UUID, slug string) (*llm.Agent, error) {
 		prob, err := problemStore.Get(ctx, slug)
 		if err != nil {
@@ -45,15 +52,17 @@ func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *
 		}
 
 		return &llm.Agent{
-			Stream:       stream,
-			Events:       store,
-			Text:         text,
-			Waiter:       waiter,
-			Tools:        tools,
-			Workspace:    llm.NewWorkspace(files),
-			Sandbox:      sessionRunner{tests: tests, id: sessionID},
-			TmpFS:        tmpFS,
-			SystemPrompt: systemPrompt,
+			Stream:          stream,
+			Events:          store,
+			Text:            text,
+			Waiter:          waiter,
+			Tools:           tools,
+			Workspace:       llm.NewWorkspace(files),
+			Sandbox:         sessionRunner{tests: tests, id: sessionID},
+			TmpFS:           tmpFS,
+			SystemPrompt:    systemPrompt,
+			DecisionTimeout: limits.DecisionTimeout,
+			MaxQueuedTurns:  limits.MaxQueuedTurns,
 			Deny: []llm.DenyRule{
 				{Tool: "FileEdit", PathPattern: hiddenTestFile, Reason: "hidden test file is protected"},
 				{Tool: "FileRead", PathPattern: hiddenTestFile, Reason: "hidden test file is protected"},

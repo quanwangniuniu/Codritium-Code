@@ -46,6 +46,19 @@ export interface ProblemSession {
   // (COD-117). Sent as base_hashes so a sync cannot erase a backend change
   // the editor has not seen. Hashes for another session id are ignored.
   serverHashes?: ServerHashes;
+  // The last event of a backend session that this state contains (COD-118).
+  // Saved together with what the events changed, so after a lost connection
+  // or a refresh the stream goes on from exactly here: no event is skipped
+  // and none is applied twice.
+  eventCursor?: EventCursor;
+  // The user's changes to AI edits that are still open, by tool_use_id: the
+  // modified side of the diff (COD-118).
+  drafts?: Record<string, string>;
+}
+
+export interface EventCursor {
+  sessionId: string;
+  seq: number;
 }
 
 export interface ServerHashes {

@@ -13,21 +13,20 @@ import type { SetSessionFn } from "./useProblemSession";
 export interface ConflictState {
   conflicts: SyncConflict[];
   choices: Record<string, ConflictChoice>;
-  // The chat message to send again once every file is resolved; null when
-  // the conflict came from the pre-submit check.
-  retryText: string | null;
+  // A chat message waits in the composer until every file is resolved;
+  // false when the conflict came from the pre-submit check.
+  messageHeld: boolean;
 }
 
 // Conflicts the backend reported (409 on chat, or the pre-submit check)
 // and the user's per-file choices. Once every file has a choice the card
-// closes and, for a chat, the message is handed back for resending.
+// closes, which lets the composer send what it held.
 export function useWorkspaceSync(
   session: ProblemSession | null,
   setSession: SetSessionFn,
 ) {
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const [comparePath, setComparePath] = useState<string | null>(null);
-  const [retryText, setRetryText] = useState<string | null>(null);
 
   const getBaseHashes = useCallback(
     (sessionId: string) => (session ? baseHashesFor(session, sessionId) : {}),
@@ -35,8 +34,8 @@ export function useWorkspaceSync(
   );
 
   const openConflict = useCallback(
-    (conflicts: SyncConflict[], retry: string | null) => {
-      setConflict({ conflicts, choices: {}, retryText: retry });
+    (conflicts: SyncConflict[], messageHeld: boolean) => {
+      setConflict({ conflicts, choices: {}, messageHeld });
       setComparePath(null);
     },
     [],
@@ -52,7 +51,6 @@ export function useWorkspaceSync(
       if (comparePath === path) setComparePath(null);
       if (conflict.conflicts.every((c) => choices[c.path])) {
         setConflict(null);
-        if (conflict.retryText) setRetryText(conflict.retryText);
       } else {
         setConflict({ ...conflict, choices });
       }
@@ -64,12 +62,6 @@ export function useWorkspaceSync(
     setComparePath((current) => (current === path ? null : path));
   }, []);
 
-  const takeRetry = useCallback(() => {
-    const text = retryText;
-    setRetryText(null);
-    return text;
-  }, [retryText]);
-
   const compared =
     conflict && comparePath
       ? (conflict.conflicts.find((c) => c.path === comparePath) ?? null)
@@ -78,11 +70,9 @@ export function useWorkspaceSync(
   return {
     conflict,
     compared,
-    retryText,
     getBaseHashes,
     openConflict,
     choose,
     toggleCompare,
-    takeRetry,
   };
 }

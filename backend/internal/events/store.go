@@ -11,6 +11,8 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+
+	"codritium/backend/internal/platform/wake"
 )
 
 // Store appends events to session_events with a per-session monotonic seq.
@@ -22,25 +24,27 @@ import (
 // used by the transcript table (session_messages) so audit replay is
 // totally ordered across both tables.
 //
-// Subscribe() lets callers (e.g. the SSE chat handler) receive every
-// envelope as it is persisted. Subscribers are fanned out best-effort —
-// slow consumers drop messages rather than block Append.
+// Readers (the SSE stream) follow a session with Subscribe and Since: each
+// keeps the seq it has reached, is woken when there is more, and reads that
+// from the table. A slow reader, or one that was away, misses nothing.
 type Store struct {
 	pool *pgxpool.Pool
 
 	// per-session seq counters. value type: *sessionSeq.
 	seq sync.Map
 
-	// per-session subscriber slices. value type: []chan<- Envelope.
-	// Protected by subMu when mutated.
-	subMu sync.Mutex
-	subs  sync.Map
+	readers wake.Hub
 }
 
 type sessionSeq struct {
 	once sync.Once
 	err  error // bootstrap failure; read only after once.Do returns
 	val  int64 // accessed via sync/atomic
+
+	// appending holds one token while an event gets its seq and is written.
+	// Events so become visible in seq order: once a reader has seen seq 6, no
+	// seq 5 can turn up behind it.
+	appending chan struct{}
 }
 
 // NewStore returns a Store backed by the given pool. Callers are expected to
@@ -54,8 +58,15 @@ func NewStore(pool *pgxpool.Pool) *Store {
 // the transcript writer (session_messages) can share the same counter.
 // Most callers should not call NextSeq directly — use Append.
 func (s *Store) NextSeq(ctx context.Context, sessionID uuid.UUID) (int64, error) {
-	raw, _ := s.seq.LoadOrStore(sessionID, &sessionSeq{})
-	ss := raw.(*sessionSeq)
+	return s.next(ctx, sessionID, s.counter(sessionID))
+}
+
+func (s *Store) counter(sessionID uuid.UUID) *sessionSeq {
+	raw, _ := s.seq.LoadOrStore(sessionID, &sessionSeq{appending: make(chan struct{}, 1)})
+	return raw.(*sessionSeq)
+}
+
+func (s *Store) next(ctx context.Context, sessionID uuid.UUID, ss *sessionSeq) (int64, error) {
 	ss.once.Do(func() {
 		var maxSeq sql.NullInt64
 		// Both tables draw from this counter, so bootstrap past the max of
@@ -84,20 +95,28 @@ func (s *Store) NextSeq(ctx context.Context, sessionID uuid.UUID) (int64, error)
 	return atomic.AddInt64(&ss.val, 1), nil
 }
 
-// Append persists one event and fans it out to subscribers. The returned
+// Append persists one event and wakes the session's readers. The returned
 // envelope carries the assigned seq and the server-side emitted_at.
 func (s *Store) Append(ctx context.Context, sessionID uuid.UUID, ev Event) (Envelope, error) {
 	if _, ok := KnownKinds[ev.Kind()]; !ok {
 		return Envelope{}, fmt.Errorf("events: unknown kind %q", ev.Kind())
 	}
-	seq, err := s.NextSeq(ctx, sessionID)
-	if err != nil {
-		return Envelope{}, err
-	}
 	payload := ev.Payload()
 	payloadJSON, err := json.Marshal(payload)
 	if err != nil {
 		return Envelope{}, fmt.Errorf("marshal payload: %w", err)
+	}
+
+	ss := s.counter(sessionID)
+	select {
+	case ss.appending <- struct{}{}:
+		defer func() { <-ss.appending }()
+	case <-ctx.Done():
+		return Envelope{}, ctx.Err()
+	}
+	seq, err := s.next(ctx, sessionID, ss)
+	if err != nil {
+		return Envelope{}, err
 	}
 
 	var emittedAt time.Time
@@ -111,23 +130,22 @@ func (s *Store) Append(ctx context.Context, sessionID uuid.UUID, ev Event) (Enve
 		return Envelope{}, fmt.Errorf("insert event: %w", err)
 	}
 
-	env := Envelope{
+	s.readers.Wake(sessionID)
+	return Envelope{
 		SessionID: sessionID,
 		Seq:       seq,
 		Kind:      ev.Kind(),
 		EmittedAt: emittedAt.UTC().Format(time.RFC3339Nano),
 		Payload:   payload,
-	}
-	s.fanout(sessionID, env)
-	return env, nil
+	}, nil
 }
 
 // AppendMessage persists one chat transcript message to session_messages.
 // content must be a JSON array of Anthropic content blocks (text /
 // tool_use / tool_result). The seq comes from the same per-session counter
-// as Append, so replay can totally order messages and events. Messages are
-// not fanned out to subscribers — chat text reaches the client through the
-// TextBroadcaster instead.
+// as Append, so replay can totally order messages and events. Readers are
+// not woken — chat text reaches the client through the TextBroadcaster
+// instead.
 func (s *Store) AppendMessage(ctx context.Context, sessionID uuid.UUID, role string, content []byte) error {
 	seq, err := s.NextSeq(ctx, sessionID)
 	if err != nil {
@@ -144,51 +162,80 @@ func (s *Store) AppendMessage(ctx context.Context, sessionID uuid.UUID, role str
 	return nil
 }
 
-// Subscribe registers a channel to receive every Envelope persisted for the
-// given session. The returned cancel removes the subscription. The channel
-// is never closed by the Store — callers own its lifecycle. If the channel
-// is full when an envelope arrives, the envelope is dropped (see contract
-// on the type doc).
-func (s *Store) Subscribe(sessionID uuid.UUID, ch chan<- Envelope) (cancel func()) {
-	s.subMu.Lock()
-	defer s.subMu.Unlock()
-	raw, _ := s.subs.LoadOrStore(sessionID, []chan<- Envelope{})
-	list := raw.([]chan<- Envelope)
-	list = append(list, ch)
-	s.subs.Store(sessionID, list)
-	return func() {
-		s.subMu.Lock()
-		defer s.subMu.Unlock()
-		raw, ok := s.subs.Load(sessionID)
-		if !ok {
-			return
-		}
-		list := raw.([]chan<- Envelope)
-		for i, c := range list {
-			if c == ch {
-				list = append(list[:i], list[i+1:]...)
-				break
-			}
-		}
-		if len(list) == 0 {
-			s.subs.Delete(sessionID)
-		} else {
-			s.subs.Store(sessionID, list)
-		}
-	}
+// Subscribe returns a channel that is ready when events may have been added to
+// the session. It says nothing about which: read them with Since.
+func (s *Store) Subscribe(sessionID uuid.UUID) (woken <-chan struct{}, cancel func()) {
+	return s.readers.Subscribe(sessionID)
 }
 
-func (s *Store) fanout(sessionID uuid.UUID, env Envelope) {
-	raw, ok := s.subs.Load(sessionID)
-	if !ok {
-		return
+// Since returns the session's events after seq `after`, oldest first, at most
+// limit of them. Seqs have gaps: the transcript draws from the same counter.
+func (s *Store) Since(ctx context.Context, sessionID uuid.UUID, after int64, limit int) ([]Envelope, error) {
+	rows, err := s.pool.Query(ctx, `
+		SELECT seq, kind, emitted_at, payload::text
+		FROM session_events
+		WHERE session_id = $1 AND seq > $2
+		ORDER BY seq
+		LIMIT $3`,
+		sessionID, after, limit,
+	)
+	if err != nil {
+		return nil, fmt.Errorf("read events: %w", err)
 	}
-	list := raw.([]chan<- Envelope)
-	for _, ch := range list {
-		select {
-		case ch <- env:
-		default:
-			// slow consumer — drop
+	defer rows.Close()
+
+	var out []Envelope
+	for rows.Next() {
+		env := Envelope{SessionID: sessionID}
+		var (
+			emittedAt time.Time
+			payload   string
+		)
+		if err := rows.Scan(&env.Seq, &env.Kind, &emittedAt, &payload); err != nil {
+			return nil, fmt.Errorf("scan event: %w", err)
 		}
+		env.EmittedAt = emittedAt.UTC().Format(time.RFC3339Nano)
+		env.Payload = json.RawMessage(payload)
+		out = append(out, env)
 	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("read events: %w", err)
+	}
+	return out, nil
+}
+
+// ReplyBefore is the assistant text of the turn that ended at seq, from the
+// transcript: everything the model said after the last user message before it.
+// Turns never overlap, so that is one turn's reply. Text of a model call that
+// was cut short is not in the transcript.
+func (s *Store) ReplyBefore(ctx context.Context, sessionID uuid.UUID, seq int64) (string, error) {
+	var text string
+	err := s.pool.QueryRow(ctx, `
+		SELECT COALESCE(string_agg(block->>'text', '' ORDER BY m.seq, n), '')
+		FROM session_messages m
+		CROSS JOIN LATERAL jsonb_array_elements(m.content) WITH ORDINALITY AS b(block, n)
+		WHERE m.session_id = $1 AND m.role = 'assistant' AND block->>'type' = 'text'
+		  AND m.seq < $2
+		  AND m.seq > (
+			SELECT COALESCE(MAX(seq), 0) FROM session_messages
+			WHERE session_id = $1 AND role = 'user' AND seq < $2
+		  )`,
+		sessionID, seq,
+	).Scan(&text)
+	if err != nil {
+		return "", fmt.Errorf("read reply: %w", err)
+	}
+	return text, nil
+}
+
+// LastSeq is the seq of the session's newest event, 0 when it has none.
+func (s *Store) LastSeq(ctx context.Context, sessionID uuid.UUID) (int64, error) {
+	var seq int64
+	err := s.pool.QueryRow(ctx,
+		`SELECT COALESCE(MAX(seq), 0) FROM session_events WHERE session_id = $1`, sessionID,
+	).Scan(&seq)
+	if err != nil {
+		return 0, fmt.Errorf("read last event: %w", err)
+	}
+	return seq, nil
 }

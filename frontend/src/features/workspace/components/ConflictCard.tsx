@@ -67,7 +67,7 @@ export function ConflictCard({
       </ul>
       {comparePath && <p className="mb-1 text-ide-text-dim">{t("sync_compare_hint")}</p>}
       <p className="text-ide-text-muted">
-        {conflict.retryText !== null ? t("sync_conflict_resend") : t("sync_conflict_submit")}
+        {conflict.messageHeld ? t("sync_conflict_resend") : t("sync_conflict_submit")}
       </p>
     </div>
   );

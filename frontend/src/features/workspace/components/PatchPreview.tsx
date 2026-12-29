@@ -51,6 +51,7 @@ export function PatchPreview({
   ) => {
     if (busy) return;
     setBusy(true);
+    if (kind !== "reject") drafts?.approving(pending.toolUseId);
     try {
       await workspaceApi.decision(
         pending.sessionId,

@@ -16,6 +16,11 @@ import (
 // obtains an automatic or candidate decision, and executes it when approved.
 // Even on reject, a tool_result is appended so the model can react.
 func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnIndex int, tu pendingToolUse) error {
+	// A cancelled turn proposes nothing more.
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+
 	action, actionExists := defaultActionRegistry.Resolve(actionworkflow.Request{
 		Name:  tu.Name,
 		Input: actionworkflow.Input(tu.Input),
@@ -80,7 +85,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 		proposed.AfterHash = ContentHash(after)
 	}
 
-	if _, err := a.Events.Append(ctx, sessionID, proposed); err != nil {
+	if err := a.record(ctx, sessionID, proposed); err != nil {
 		return err
 	}
 
@@ -88,7 +93,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 	if isAuto {
 		decision = Decision{Kind: "approve"}
 	} else {
-		d, err := a.Waiter.Wait(ctx, DecisionKey(sessionID, tu.ID))
+		d, err := a.waitForDecision(ctx, sessionID, turnIndex, tu.ID)
 		if err != nil {
 			return fmt.Errorf("waiter: %w", err)
 		}
@@ -98,7 +103,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 	// emit the decision event
 	switch decision.Kind {
 	case "approve":
-		_, _ = a.Events.Append(ctx, sessionID, events.CandidateApproved{
+		_ = a.record(ctx, sessionID, events.CandidateApproved{
 			ToolUseID:               tu.ID,
 			Modified:                decision.ModifiedInput != "",
 			ModificationExcerpt:     excerpt(decision.ModifiedInput),
@@ -106,7 +111,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 			Auto:                    isAuto,
 		})
 	case "modify":
-		_, _ = a.Events.Append(ctx, sessionID, events.CandidateApproved{
+		_ = a.record(ctx, sessionID, events.CandidateApproved{
 			ToolUseID:               tu.ID,
 			Modified:                true,
 			ModificationExcerpt:     excerpt(decision.ModifiedInput),
@@ -117,7 +122,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 		if decision.Reason != "" {
 			kind = "with_reason"
 		}
-		_, _ = a.Events.Append(ctx, sessionID, events.CandidateRejected{
+		_ = a.record(ctx, sessionID, events.CandidateRejected{
 			ToolUseID:     tu.ID,
 			ReasonExcerpt: excerpt(decision.Reason),
 			ReasonKind:    kind,
@@ -199,6 +204,17 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 	tool, ok := a.Tools[tu.Name]
 	if !ok {
 		return fmt.Errorf("unknown tool: %s", tu.Name)
+	}
+
+	if err := ctx.Err(); err != nil {
+		// Stopped between the decision and the tool. The decision is already
+		// recorded, so the editor needs a result to close the card.
+		_ = a.record(ctx, sessionID, events.ToolResult{
+			ToolUseID:     tu.ID,
+			IsError:       true,
+			OutputSummary: "Cancelled: the turn ended before this tool ran.",
+		})
+		return err
 	}
 
 	contextManager := a.contextManager()
@@ -285,7 +301,7 @@ func (a *Agent) handleToolUse(ctx context.Context, sessionID uuid.UUID, turnInde
 		result.AfterContent = &written
 		result.AfterHash = ContentHash(written)
 	}
-	_, _ = a.Events.Append(ctx, sessionID, result)
+	_ = a.record(ctx, sessionID, result)
 
 	a.recordMessage(ctx, sessionID, Message{
 		Role: "tool",
@@ -331,7 +347,7 @@ func (a *Agent) recordRejectedModification(
 		"error":  "invalid " + toolName,
 		"detail": detail,
 	})
-	_, _ = a.Events.Append(ctx, sessionID, events.ToolResult{
+	_ = a.record(ctx, sessionID, events.ToolResult{
 		ToolUseID:     toolUseID,
 		IsError:       true,
 		OutputSummary: excerpt(string(output)),

@@ -7,8 +7,11 @@ import type {
   ChatMessage,
   EditorPaneState,
   OpenTab,
+  PatchMessage,
+  PatchOutcome,
   PendingPatch,
   StreamEnvelope,
+  TextMessage,
   ToolResultInfo,
 } from "../types";
 
@@ -95,6 +98,9 @@ export function patchFromProposal(
 
   return {
     sessionId: env.session_id,
+    ...(typeof payload.turn_index === "number"
+      ? { turnIndex: payload.turn_index }
+      : {}),
     toolUseId: String(payload.tool_use_id ?? ""),
     tool: String(payload.tool ?? ""),
     inputSummary: summary,
@@ -182,13 +188,97 @@ export function parseToolResult(payload: Record<string, unknown>): {
 export function markPatchResolved(
   messages: ChatMessage[],
   toolUseId: string,
-  kind: "approve" | "modify" | "reject",
+  kind: PatchOutcome,
 ): ChatMessage[] {
   return messages.map((message) =>
     message.kind === "patch" && message.pending.toolUseId === toolUseId
       ? { ...message, resolved: { kind } }
       : message,
   );
+}
+
+function findPatch(
+  messages: ChatMessage[],
+  toolUseId: string,
+): PatchMessage | undefined {
+  return messages.find(
+    (m): m is PatchMessage =>
+      m.kind === "patch" && m.pending.toolUseId === toolUseId,
+  );
+}
+
+export function isFileEdit(messages: ChatMessage[], toolUseId: string): boolean {
+  return findPatch(messages, toolUseId)?.pending.tool === "FileEdit";
+}
+
+// The proposals of a backend session that wait for a decision, oldest first,
+// with the user's draft as newContent.
+export function openProposals(
+  session: ProblemSession,
+  sessionId: string,
+): PendingPatch[] {
+  return session.messages.flatMap((m) => {
+    if (m.kind !== "patch" || m.resolved) return [];
+    if (m.pending.sessionId !== sessionId) return [];
+    const draft = session.drafts?.[m.pending.toolUseId];
+    return [draft === undefined ? m.pending : { ...m.pending, newContent: draft }];
+  });
+}
+
+// Keeps the user's changes to an open proposal; undefined drops them.
+export function withDraft(
+  session: ProblemSession,
+  toolUseId: string,
+  content: string | undefined,
+): ProblemSession {
+  const { [toolUseId]: _previous, ...others } = session.drafts ?? {};
+  void _previous;
+  return {
+    ...session,
+    drafts: content === undefined ? others : { ...others, [toolUseId]: content },
+  };
+}
+
+// The user is about to approve this FileEdit over the editor's current copy.
+export function rememberEditorCopy(
+  session: ProblemSession,
+  toolUseId: string,
+): ProblemSession {
+  return {
+    ...session,
+    messages: session.messages.map((message) =>
+      message.kind === "patch" &&
+      message.pending.toolUseId === toolUseId &&
+      message.pending.path
+        ? {
+            ...message,
+            editorAtApproval: session.fileContents[message.pending.path] ?? "",
+          }
+        : message,
+    ),
+  };
+}
+
+// Whether the user went on editing the file after approving this edit (or,
+// when it was approved elsewhere, after it was proposed here). Its result can
+// arrive much later than the approval, when a lost connection comes back; it
+// may not erase what was typed since.
+export function editedSinceApproval(
+  session: ProblemSession,
+  toolUseId: string,
+  result: ToolResultInfo,
+): boolean {
+  if (result.isError || !result.path || result.afterContent === undefined) {
+    return false;
+  }
+  const now = session.fileContents[result.path] ?? "";
+  const card = findPatch(session.messages, toolUseId);
+  const then =
+    card?.editorAtApproval ??
+    card?.pending.oldContent ??
+    session.originalContents[result.path] ??
+    "";
+  return now !== then && now !== result.afterContent;
 }
 
 // Attaches the backend execution result to the matching tool card.
@@ -199,14 +289,15 @@ export function attachToolResult(
 ): ChatMessage[] {
   return messages.map((message) =>
     message.kind === "patch" && message.pending.toolUseId === toolUseId
-      ? { ...message, toolResult: result }
+      ? { ...message, toolResult: result, editorAtApproval: undefined }
       : message,
   );
 }
 
 // Records a backend tool result. A successful FileEdit carries the file as
-// the backend wrote it; the editor takes exactly that content, so both
-// sides hold the same file whatever was approved, modified or typed.
+// the backend wrote it; the editor takes exactly that content, so both sides
+// hold the same file. Only when the user edited the file since approving does
+// the editor keep its own; the next sync then asks which version to keep.
 export function applyToolResult(
   session: ProblemSession,
   toolUseId: string,
@@ -216,10 +307,40 @@ export function applyToolResult(
     ...session,
     messages: attachToolResult(session.messages, toolUseId, result),
   };
-  if (!result.isError && result.path && result.afterContent !== undefined) {
-    return applyFileChange(next, result.path, result.afterContent);
+  if (result.isError || !result.path || result.afterContent === undefined) {
+    return next;
   }
-  return next;
+  if (editedSinceApproval(session, toolUseId, result)) return next;
+  return applyFileChange(next, result.path, result.afterContent);
+}
+
+// Closes the open proposals nobody can decide on any more; by default all.
+export function cancelOpenPatches(
+  messages: ChatMessage[],
+  isGone: (pending: PendingPatch) => boolean = () => true,
+): ChatMessage[] {
+  return messages.map((message) =>
+    message.kind === "patch" && !message.resolved && isGone(message.pending)
+      ? { ...message, resolved: { kind: "cancelled" as const } }
+      : message,
+  );
+}
+
+// The reply a turn of this backend session was still writing when the state was
+// saved.
+export function openReply(
+  session: ProblemSession,
+  sessionId: string,
+): { index: number; messageId: string; text: string } | null {
+  const reply = session.messages.findLast(
+    (m): m is TextMessage =>
+      m.kind !== "patch" &&
+      m.streaming === true &&
+      m.turn?.sessionId === sessionId,
+  );
+  return reply?.turn
+    ? { index: reply.turn.index, messageId: reply.id, text: reply.content }
+    : null;
 }
 
 // Applies `fn` to the text message with the given id (patch entries are

@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
 import { useRequireAuth } from "@/features/auth/hooks/useRequireAuth";
 import {
@@ -31,8 +31,6 @@ import {
   addMissingFiles,
   type SyncFile,
 } from "@/features/workspace/lib/workspace-sync";
-import { t } from "@/shared/i18n";
-import { toast } from "@/shared/lib/toast";
 import type { PatchDrafts, PendingPatch } from "@/features/workspace/types";
 import { languageForFile } from "@/shared/editor/language";
 import { formatDuration } from "@/shared/format";
@@ -48,8 +46,8 @@ export function WorkspacePage() {
 
   const me = useRequireAuth();
   const handle = me?.handle ?? null;
-  const { session, setSession } = useProblemSession(handle, slug);
-  const { problem, sessionId } = useWorkspaceBootstrap(
+  const { session, setSession, readSession } = useProblemSession(handle, slug);
+  const { problem, sessionId, maxQueued } = useWorkspaceBootstrap(
     handle,
     slug,
     forceFresh,
@@ -74,53 +72,37 @@ export function WorkspacePage() {
   const fileNames = Object.keys(fileContents);
 
   const panes = useEditorPanes(session, setSession);
-  const patches = usePendingPatches(setSession);
+  const patches = usePendingPatches(session, sessionId, setSession);
   const { selectFile } = panes;
-  const { addPending } = patches;
 
+  // Opens the file of a new proposal, which shows its diff.
   const handleProposal = useCallback(
     (patch: PendingPatch) => {
-      addPending(patch);
-
       if (patch.tool === "FileEdit" && patch.path) {
         selectFile(patch.path);
       }
     },
-    [addPending, selectFile],
+    [selectFile],
   );
 
   const tests = useRunTests(sessionId, fileContents);
   const testFile = problem?.suggested_test_file;
   const sync = useWorkspaceSync(session, setSession);
-  const { openConflict, takeRetry } = sync;
+  const { openConflict } = sync;
 
   const chat = useSessionEvents({
     onTestExecuted: tests.receive,
     sessionId,
     fileContents,
     setSession,
+    readSession,
     onProposal: handleProposal,
-    onDecided: patches.dropPending,
     getBaseHashes: sync.getBaseHashes,
-    onConflict: openConflict,
+    onConflict: useCallback(
+      (conflicts) => openConflict(conflicts, true),
+      [openConflict],
+    ),
   });
-
-  // Once every conflicted file is resolved, send the held-back message
-  // again (this render already has the resolved files and hashes).
-  const { send: sendChat, busy: chatBusy } = chat;
-  useEffect(() => {
-    if (!sync.retryText || chatBusy) return;
-    const text = takeRetry();
-    if (text) void sendChat(text);
-  }, [sync.retryText, chatBusy, takeRetry, sendChat]);
-
-  const onSend = (text: string) => {
-    if (sync.conflict) {
-      toast.warn(t("sync_resolve_first"));
-      return;
-    }
-    void chat.send(text);
-  };
 
   const onConflictCompare = (path: string) => {
     sync.toggleCompare(path);
@@ -153,9 +135,9 @@ export function WorkspacePage() {
         }
       : null;
 
-  // Built from the pending state (not the draft ref) so chat cards
-  // re-render, and their +/- counts follow, whenever a draft changes.
-  const { pending: pendingPatches, resetPendingContent } = patches;
+  // Chat cards re-render, and their +/- counts follow, whenever a draft
+  // changes.
+  const { pending: pendingPatches, resetPendingContent, approving } = patches;
   const editorFiles = session?.fileContents;
   const patchDrafts = useMemo<PatchDrafts>(
     () => ({
@@ -163,8 +145,9 @@ export function WorkspacePage() {
         pendingPatches.find((p) => p.toolUseId === toolUseId)?.newContent,
       reset: resetPendingContent,
       editorContent: (path) => editorFiles?.[path],
+      approving,
     }),
-    [pendingPatches, resetPendingContent, editorFiles],
+    [pendingPatches, resetPendingContent, editorFiles, approving],
   );
 
   const { submit, submitting } = useSubmitSolution({
@@ -175,7 +158,7 @@ export function WorkspacePage() {
     fileContents,
     getBaseHashes: sync.getBaseHashes,
     onConflict: useCallback(
-      (conflicts) => openConflict(conflicts, null),
+      (conflicts) => openConflict(conflicts, false),
       [openConflict],
     ),
     onMissingFiles: useCallback(
@@ -255,9 +238,18 @@ export function WorkspacePage() {
             fileContents={fileContents}
             fileNames={fileNames}
             messages={messages}
-            onSend={onSend}
+            onSend={chat.send}
+            // Every message sends the files: none may go out, queued ones
+            // included, until the user chose between the versions.
             chatSendDisabled={sync.conflict !== null}
+            chatMaxQueued={maxQueued}
+            chatBackendFull={chat.waitingForRoom}
             busy={chat.busy}
+            chatStop={{
+              onStop: () => void chat.stop(),
+              enabled: chat.canStop,
+              stopping: chat.stopping,
+            }}
             onApply={panes.applyToActiveTab}
             onPatchResolved={patches.resolvePatch}
             patchDrafts={patchDrafts}
