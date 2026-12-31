@@ -8,6 +8,9 @@
 // JSON-marshalled into session_events.payload (JSONB) without any framing
 // container. Adding a new kind requires updating both the design spec and the
 // grader contracts; do not invent kinds at the call site.
+//
+// The frontend's types are generated from these structs. After changing one:
+// cd backend && go run ./cmd/gen-event-types
 package events
 
 import (
