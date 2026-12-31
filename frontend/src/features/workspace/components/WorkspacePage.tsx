@@ -34,11 +34,14 @@ import {
 import type { PatchDrafts, PendingPatch } from "@/features/workspace/types";
 import { languageForFile } from "@/shared/editor/language";
 import { formatDuration } from "@/shared/format";
+import { t } from "@/shared/i18n";
+import { useLocale } from "@/shared/i18n/client";
 import { Splitter } from "@/shared/ui/Splitter";
 
 // The problem workspace: file tree + pending patches | split editor |
 // agent chat / tutor. State lives in the hooks; this component is layout.
 export function WorkspacePage() {
+  useLocale();
   const params = useParams<{ id: string }>();
   const search = useSearchParams();
   const slug = params.id;
@@ -47,7 +50,7 @@ export function WorkspacePage() {
   const me = useRequireAuth();
   const handle = me?.handle ?? null;
   const { session, setSession, readSession } = useProblemSession(handle, slug);
-  const { problem, sessionId, maxQueued } = useWorkspaceBootstrap(
+  const { problem, sessionId, maxQueued, loadError, retry } = useWorkspaceBootstrap(
     handle,
     slug,
     forceFresh,
@@ -192,8 +195,16 @@ export function WorkspacePage() {
         onSubmit={submit}
         problemTitle={problem?.title ?? slug}
         submitting={submitting}
-        submitDisabled={submitDisabled || tests.running}
+        submitDisabled={!problem || !sessionId || submitDisabled || tests.running}
       />
+      {loadError && (
+        <div role="alert" className="flex shrink-0 items-center justify-center gap-3 border-b border-ide-warn/40 bg-ide-side px-3 py-2 text-xs text-ide-text">
+          <span>{t(loadError)}</span>
+          <button type="button" onClick={retry} className="shrink-0 font-semibold text-ide-warn underline">
+            {t("workspace_retry")}
+          </button>
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
         <ActivityBar active={activity} onChange={setActivity} />
         <div className="flex min-w-0 shrink-0" style={{ width: sideWidth }}>

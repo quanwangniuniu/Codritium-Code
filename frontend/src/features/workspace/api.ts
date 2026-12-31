@@ -48,10 +48,11 @@ export const workspaceApi = {
   createSession: (
     challengeSlug: string,
     forceNew = false,
+    variant = "as-is",
   ): Promise<SessionResp> =>
     apiRequest<SessionResp>("/api/sessions", {
       method: "POST",
-      json: { challenge_slug: challengeSlug, force_new: forceNew },
+      json: { challenge_slug: challengeSlug, force_new: forceNew, variant },
     }),
   createSubmission: (input: {
     problemSlug: string;

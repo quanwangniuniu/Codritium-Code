@@ -7,9 +7,10 @@ import { DEFAULT_MAX_QUEUED } from "@/features/workspace/lib/message-queue";
 import { openSession } from "@/features/workspace/lib/session-events";
 import { getSession } from "@/features/workspace/lib/session-store";
 import type { OpenTab } from "@/features/workspace/types";
-import { t } from "@/shared/i18n";
-import { toast } from "@/shared/lib/toast";
+import { isApiError } from "@/shared/api/errors";
 import type { SetSessionFn } from "./useProblemSession";
+
+type LoadError = "workspace_no_access" | "workspace_load_failed";
 
 // Loads the problem, seeds the local session with the starter files (on a
 // fresh or forced-fresh start) and opens / resumes the backend session.
@@ -21,14 +22,21 @@ export function useWorkspaceBootstrap(
 ): {
   problem: ProblemDetail | null;
   sessionId: string | null;
+  loadError: LoadError | null;
+  retry: () => void;
   // Chat messages that may wait while the AI works on another.
   maxQueued: number;
 } {
   const [problem, setProblem] = useState<ProblemDetail | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [maxQueued, setMaxQueued] = useState(DEFAULT_MAX_QUEUED);
+  const [loadError, setLoadError] = useState<LoadError | null>(null);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    setProblem(null);
+    setSessionId(null);
+    setLoadError(null);
     if (!handle || !slug) return;
     let cancelled = false;
     problemsApi
@@ -38,7 +46,8 @@ export function useWorkspaceBootstrap(
         setProblem(p);
         const current = getSession(handle, slug);
         const sessionIsEmpty = Object.keys(current.fileContents).length === 0;
-        if (sessionIsEmpty || forceFresh) {
+        // Retrying a failed session request must keep edits made since loading.
+        if (sessionIsEmpty || (forceFresh && attempt === 0)) {
           const firstFile = Object.keys(p.starter_files)[0] || null;
           const initialTabs: OpenTab[] = [
             { name: "README.md", dirty: false },
@@ -57,7 +66,7 @@ export function useWorkspaceBootstrap(
         } else {
           setSession((prev) => ({ ...prev, originalContents: p.starter_files }));
         }
-        return workspaceApi.createSession(slug, forceFresh);
+        return workspaceApi.createSession(slug, forceFresh, p.variant);
       })
       .then((s) => {
         if (cancelled || !s) return;
@@ -68,13 +77,14 @@ export function useWorkspaceBootstrap(
         setMaxQueued(s.max_queued_turns ?? DEFAULT_MAX_QUEUED);
       })
       .catch((e) => {
-        console.error("workspace bootstrap:", e);
-        toast.error(t("submit_failed"));
+        if (cancelled) return;
+        const denied = isApiError(e) && (e.status === 403 || e.status === 404);
+        setLoadError(denied ? "workspace_no_access" : "workspace_load_failed");
       });
     return () => {
       cancelled = true;
     };
-  }, [slug, handle, setSession, forceFresh]);
+  }, [slug, handle, setSession, forceFresh, attempt]);
 
-  return { problem, sessionId, maxQueued };
+  return { problem, sessionId, maxQueued, loadError, retry: () => setAttempt((n) => n + 1) };
 }

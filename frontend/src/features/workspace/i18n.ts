@@ -94,4 +94,7 @@ export const workspaceEn = {
   workspace_exit_aria: "Back to problem brief",
   workspace_exit_body: "You'll return to the problem brief. Your in-progress edits stay saved for this problem.",
   workspace_exit_title: "Leave workspace?",
+  workspace_no_access: "You can’t submit because you don’t have access to this problem.",
+  workspace_load_failed: "We couldn’t load the workspace. Try again before submitting.",
+  workspace_retry: "Try again",
 } satisfies Record<string, string>;
