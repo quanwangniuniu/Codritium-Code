@@ -29,7 +29,7 @@ interface BackendSubmission {
   final_score: number | null;
   submitted_at: string;
   graded_at: string | null;
-  session_id?: string;
+  session_id: string | null;
 }
 
 interface BackendAntiPatternFlag {
@@ -128,7 +128,7 @@ function adaptSubmission(s: BackendSubmission): Submission {
     anti_patterns: adaptAntiPatterns(s.scores),
     test_pass_rate: passRate,
     test_results: {},
-    session_id: s.session_id,
+    session_id: s.session_id ?? undefined,
   };
 }
 

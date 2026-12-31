@@ -9,12 +9,23 @@
 // originating envelope. The fallback keeps the timeline playable instead
 // of breaking when the model emits a "before" that no longer matches.
 
-export interface Patch {
+// A snippet replaced by another: how official walkthroughs write an edit.
+export interface SnippetPatch {
   seq: number;
   file_path: string;
   before: string;
   after: string;
 }
+
+// The whole file as it was after the edit: how a session records one. null when
+// an old session did not record it, which counts as a patch that failed.
+export interface FilePatch {
+  seq: number;
+  file_path: string;
+  content: string | null;
+}
+
+export type Patch = SnippetPatch | FilePatch;
 
 export interface PatchExtractInput {
   session_id: string;
@@ -29,8 +40,8 @@ export interface PatchExtractInput {
  * payload carries a {before, after} patch survive; everything else is
  * silently skipped.
  */
-export function extractPatches(envelopes: PatchExtractInput[]): Patch[] {
-  const out: Patch[] = [];
+export function extractPatches(envelopes: PatchExtractInput[]): SnippetPatch[] {
+  const out: SnippetPatch[] = [];
   for (const env of envelopes) {
     if (env.kind !== "tool_use_proposed") continue;
     const p = env.payload;
@@ -54,8 +65,18 @@ export interface CumulativeState {
   files: Record<string, string>;
   // most recently applied patch's file (drives the file-tree highlight)
   lastTouchedFile: string | null;
-  // patches that failed to apply (before string not found) - kept for diagnostics
+  // patches that could not be applied (before string not found, or content not
+  // recorded): the files are then not exactly what they were
   failedSeqs: number[];
+}
+
+// The proposal card and the file viewer must agree on the result of each edit.
+// A missing recording or a snippet that no longer matches leaves the file alone.
+export function applyPatch(current: string, patch: Patch): string | null {
+  if ("content" in patch) return patch.content;
+  const idx = current.indexOf(patch.before);
+  if (idx < 0) return null;
+  return current.slice(0, idx) + patch.after + current.slice(idx + patch.before.length);
 }
 
 /**
@@ -74,16 +95,9 @@ export function applyPatches(
 
   for (let i = 0; i < Math.min(count, patches.length); i++) {
     const p = patches[i];
-    const current = files[p.file_path] ?? "";
-    const idx = current.indexOf(p.before);
-    if (idx < 0) {
-      failedSeqs.push(p.seq);
-      // We still record the touched file - the UI uses this for the
-      // file-tree highlight even when the patch cannot be applied.
-      lastTouchedFile = p.file_path;
-      continue;
-    }
-    files[p.file_path] = current.slice(0, idx) + p.after + current.slice(idx + p.before.length);
+    const next = applyPatch(files[p.file_path] ?? "", p);
+    if (next === null) failedSeqs.push(p.seq);
+    else files[p.file_path] = next;
     lastTouchedFile = p.file_path;
   }
 

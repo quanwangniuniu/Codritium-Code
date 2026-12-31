@@ -1,6 +1,7 @@
-// Server-side replay reads: the official solution run, the viewer's latest
-// run on a problem, and the run behind a specific submission.
+// Server-side replay reads: the official solution run, and one of the viewer's
+// own sessions.
 import { apiJSON } from "@/shared/api/server";
+import type { EventEnvelope } from "@/shared/events/types.gen";
 
 // Reply payload shape mirrors what /api/challenges/{slug}/official-reply
 // returns. envelopes is kept as the raw ReplyEnvelope[] so the client
@@ -27,31 +28,25 @@ export async function getOfficialReply(
   );
 }
 
-// MyReplayResponse reuses the same envelope shape as the official reply
-// but is fed from session_events for the candidate's most recent run on
-// the slug. Returns null when the candidate has not started the problem
-// yet (backend responds 404, the apiJSON helper translates to null).
-export interface MyReplayResponse extends OfficialReplyResponse {
-  session_id?: string;
-  started_at?: string;
+// One of the viewer's own sessions, event by event.
+export interface SessionReplyResponse {
+  session_id: string;
+  challenge_slug: string;
+  variant: string;
+  started_at: string;
+  envelopes: EventEnvelope[];
+  // The code the session began with. When starter_recorded is false the
+  // session is older than that record, and this is the problem's current code,
+  // or empty when the viewer can no longer open the problem.
+  starter_files: Record<string, string>;
+  starter_recorded: boolean;
 }
 
-export async function getMyReplay(
-  slug: string,
-): Promise<MyReplayResponse | null> {
-  return apiJSON<MyReplayResponse>(
-    `/api/me/replays/${encodeURIComponent(slug)}`,
-  );
-}
-
-// Per-session replay for a specific submission's run, keyed by the
-// submission's session_id (so a candidate with several attempts sees the
-// run that belongs to the submission they opened, not just the latest).
-// Returns null when the session has no recorded events.
+// Null when there is no such session, or it is someone else's.
 export async function getSessionReply(
   sessionId: string,
-): Promise<MyReplayResponse | null> {
-  return apiJSON<MyReplayResponse>(
+): Promise<SessionReplyResponse | null> {
+  return apiJSON<SessionReplyResponse>(
     `/api/sessions/${encodeURIComponent(sessionId)}/reply`,
   );
 }
