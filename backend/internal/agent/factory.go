@@ -10,6 +10,7 @@ import (
 	"codritium/backend/internal/events"
 	"codritium/backend/internal/llm"
 	"codritium/backend/internal/problems"
+	"codritium/backend/internal/sessions"
 	"codritium/backend/internal/testrun"
 )
 
@@ -30,16 +31,22 @@ type Limits struct {
 }
 
 // NewFactory builds the AgentRegistry factory: a fresh Agent per session,
-// with the problem's starter files as its workspace and the hidden test
+// with the code the session began with as its workspace and the hidden test
 // protected by deny rules.
-func NewFactory(problemStore problems.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, tests testrun.Service, tools llm.Registry, limits Limits) llm.AgentFactory {
+func NewFactory(problemStore problems.Store, sessionStore sessions.Store, stream llm.LLMStreamClient, store *events.Store, text *llm.TextBroadcaster, waiter *llm.DecisionWaiter, tests testrun.Service, tools llm.Registry, limits Limits) llm.AgentFactory {
 	return func(ctx context.Context, sessionID uuid.UUID, slug string) (*llm.Agent, error) {
 		prob, err := problemStore.Get(ctx, slug)
 		if err != nil {
 			return nil, err
 		}
 		readme, hiddenTestFile := prob.ReadmeMD, prob.HiddenTestFile
-		files := prob.Starter.Variant(problems.VariantAsIs)
+		files, variant, err := sessionStore.StarterFiles(ctx, sessionID)
+		if err != nil {
+			return nil, err
+		}
+		if files == nil {
+			files = prob.Starter.Variant(variant)
+		}
 
 		systemPrompt := buildSystemPrompt(readme, files, hiddenTestFile)
 

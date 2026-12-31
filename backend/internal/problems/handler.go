@@ -126,20 +126,7 @@ func (h Handler) get(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	switch CanOpen(auth.FromContext(r.Context()), p) {
-	case AccessNotFound:
-		httpx.NotFound(w, "Problem not found.")
-		return
-	case AccessAuthRequired:
-		httpx.Error(w, http.StatusUnauthorized, "auth_required", "Sign in to open this problem.")
-		return
-	case AccessProRequired:
-		httpx.ErrorWith(w, http.StatusForbidden, "pro_required", "This problem needs a Pro plan.",
-			map[string]any{"category": p.Category})
-		return
-	}
-	if !p.VariantAllowed(variant) {
-		httpx.BadRequest(w, "variant_unavailable", "That variant is not available for this problem.")
+	if !RequireOpen(w, auth.FromContext(r.Context()), p, variant) {
 		return
 	}
 
@@ -167,4 +154,26 @@ func (h Handler) get(w http.ResponseWriter, r *http.Request) {
 		resp["suggested_test_file"] = name
 	}
 	httpx.JSON(w, http.StatusOK, resp)
+}
+
+// RequireOpen enforces the same access rules wherever a problem's starter
+// files are read from the catalog, including when saving a session snapshot.
+func RequireOpen(w http.ResponseWriter, u *auth.User, p *Problem, variant string) bool {
+	switch CanOpen(u, p) {
+	case AccessNotFound:
+		httpx.NotFound(w, "Problem not found.")
+		return false
+	case AccessAuthRequired:
+		httpx.Error(w, http.StatusUnauthorized, "auth_required", "Sign in to open this problem.")
+		return false
+	case AccessProRequired:
+		httpx.ErrorWith(w, http.StatusForbidden, "pro_required", "This problem needs a Pro plan.",
+			map[string]any{"category": p.Category})
+		return false
+	}
+	if !p.VariantAllowed(variant) {
+		httpx.BadRequest(w, "variant_unavailable", "That variant is not available for this problem.")
+		return false
+	}
+	return true
 }

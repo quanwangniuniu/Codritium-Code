@@ -142,6 +142,7 @@ func (a *App) build(ctx context.Context) error {
 		agents = llm.NewAgentRegistry(
 			agent.NewFactory(
 				problemStore,
+				sessionStore,
 				stream,
 				eventStore,
 				text,
@@ -204,7 +205,7 @@ func (a *App) build(ctx context.Context) error {
 			Text:      text,
 		},
 		tipsHandler,
-		replay.Handler{Pool: pool},
+		replay.Handler{Pool: pool, Events: eventStore, Problems: problemStore, Sessions: sessionStore},
 		profile.Handler{Pool: pool},
 		forum.Handler{
 			Pool:       pool,

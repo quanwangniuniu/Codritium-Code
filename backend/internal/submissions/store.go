@@ -136,6 +136,7 @@ type Detail struct {
 	ID          uuid.UUID         `json:"id"`
 	UserID      uuid.UUID         `json:"user_id"`
 	ProblemSlug string            `json:"problem_slug"`
+	SessionID   *uuid.UUID        `json:"session_id"` // the run it came from; null when none is linked
 	Status      string            `json:"status"`
 	Variant     string            `json:"variant"`
 	Code        map[string]string `json:"code_files"`
@@ -151,12 +152,12 @@ func (s Store) GetMine(ctx context.Context, id, userID uuid.UUID) (*Detail, erro
 	d := &Detail{ID: id}
 	var code, tests, scores []byte
 	err := s.Pool.QueryRow(ctx, `
-		SELECT s.user_id, p.slug, s.status, s.variant, s.code_files::text,
+		SELECT s.user_id, p.slug, s.session_id, s.status, s.variant, s.code_files::text,
 		       COALESCE(s.test_results::text, 'null'), COALESCE(s.scores::text, 'null'),
 		       s.final_score, s.submitted_at, s.graded_at
 		FROM submissions s JOIN problems p ON p.id = s.problem_id
 		WHERE s.id = $1 AND s.user_id = $2`, id, userID,
-	).Scan(&d.UserID, &d.ProblemSlug, &d.Status, &d.Variant, &code, &tests, &scores,
+	).Scan(&d.UserID, &d.ProblemSlug, &d.SessionID, &d.Status, &d.Variant, &code, &tests, &scores,
 		&d.FinalScore, &d.SubmittedAt, &d.GradedAt)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound

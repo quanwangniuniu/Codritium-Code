@@ -84,9 +84,6 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	if !httpx.Decode(w, r, &req) {
 		return
 	}
-	if req.Variant == "" {
-		req.Variant = problems.VariantAsIs
-	}
 	ctx := r.Context()
 
 	// A reused pending submission isn't a new burn; only count fresh ones.
@@ -127,7 +124,14 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusConflict, "session_already_submitted", "This session has already been submitted.")
 			return
 		}
+		if req.Variant != "" && req.Variant != session.Variant {
+			httpx.BadRequest(w, "variant_mismatch", "The submitted variant must match the session.")
+			return
+		}
+		req.Variant = session.Variant
 		sessionID = &id
+	} else if req.Variant == "" {
+		req.Variant = problems.VariantAsIs
 	}
 
 	prob, err := h.Problems.Get(ctx, req.ProblemSlug)
@@ -137,6 +141,11 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		httpx.Internal(w, r, err)
+		return
+	}
+	// Starting a session already checked access. Closing the problem since then
+	// must not cost the candidate the work done in it.
+	if sessionID == nil && !problems.RequireOpen(w, u, prob, req.Variant) {
 		return
 	}
 	problemID, err := uuid.Parse(prob.ID)
@@ -240,7 +249,7 @@ func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *
 	defer cancel()
 	// Standalone submissions need an event stream for their visible check.
 	if draft.SessionID == nil {
-		id, _, err := h.Sessions.Create(ctx, draft.UserID, prob.Slug, prob.Difficulty)
+		id, _, err := h.Sessions.Create(ctx, draft.UserID, prob, draft.Variant)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return false
