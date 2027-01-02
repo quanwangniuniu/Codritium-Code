@@ -19,6 +19,13 @@ import (
 // returned whole.
 const eventPage = 500
 
+// Where the starting code of a replayed session comes from.
+const (
+	starterFromSession = "session"         // the copy the session kept
+	starterFromProblem = "current_problem" // no copy was kept: the problem's code now
+	starterUnavailable = "unavailable"     // no copy, and the owner cannot open the problem
+)
+
 type sessionReply struct {
 	Source    string            `json:"source"`
 	SessionID uuid.UUID         `json:"session_id"`
@@ -26,11 +33,11 @@ type sessionReply struct {
 	Variant   string            `json:"variant"`
 	StartedAt string            `json:"started_at"`
 	Envelopes []events.Envelope `json:"envelopes"`
-	// StarterFiles is the code the session began with. When StarterRecorded
-	// is false the session is older than that record, and this is the
-	// problem's current code instead, or empty when there is none to show.
+	// StarterFiles is the code the replay starts from, and StarterSource says
+	// what it is. Only "session" is sure to be what the candidate saw. With
+	// "unavailable" there are no files.
 	StarterFiles          map[string]string `json:"starter_files"`
-	StarterRecorded       bool              `json:"starter_recorded"`
+	StarterSource         string            `json:"starter_source"`
 	UndoHistoryIncomplete bool              `json:"undo_history_incomplete"`
 }
 
@@ -60,13 +67,17 @@ func (h Handler) getSessionReply(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
-	recorded := starter != nil
-	if !recorded {
+	source := starterFromSession
+	if starter == nil {
+		source = starterFromProblem
 		starter, err = h.currentStarter(ctx, u, sess.ChallengeSlug, variant)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
 		}
+	}
+	if starter == nil {
+		source, starter = starterUnavailable, map[string]string{}
 	}
 	envelopes, err := h.allEvents(ctx, id)
 	if err != nil {
@@ -81,24 +92,24 @@ func (h Handler) getSessionReply(w http.ResponseWriter, r *http.Request) {
 		StartedAt:             sess.StartedAt.UTC().Format(time.RFC3339Nano),
 		Envelopes:             envelopes,
 		StarterFiles:          starter,
-		StarterRecorded:       recorded,
+		StarterSource:         source,
 		UndoHistoryIncomplete: sess.UndoHistoryIncomplete,
 	})
 }
 
 // currentStarter is what a problem starts with now, for a session that did not
-// record it. It is empty when the problem is gone or u may not open it: the
-// code is then not theirs to see, but their own run still is.
+// record it. It is nil when the problem is gone or broken, or u may not open it:
+// there is then no code for them to see, but their own run still is theirs.
 func (h Handler) currentStarter(ctx context.Context, u *auth.User, slug, variant string) (map[string]string, error) {
 	prob, err := h.Problems.Get(ctx, slug)
-	if errors.Is(err, problems.ErrNotFound) {
-		return map[string]string{}, nil
+	if errors.Is(err, problems.ErrNotFound) || errors.Is(err, problems.ErrIncomplete) {
+		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
 	if problems.CanOpen(u, prob) != problems.AccessOK || !prob.VariantAllowed(variant) {
-		return map[string]string{}, nil
+		return nil, nil
 	}
 	return prob.Starter.Variant(variant), nil
 }

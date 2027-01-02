@@ -5,6 +5,10 @@ import "errors"
 // ErrNotFound means no problem has that slug.
 var ErrNotFound = errors.New("problem not found")
 
+// ErrIncomplete means the problem's row exists without its starter files or its
+// hidden test, so nobody can open it.
+var ErrIncomplete = errors.New("incomplete problem")
+
 // Status values operators set on problems.status.
 const (
 	StatusPublished = "published"

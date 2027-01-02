@@ -1,5 +1,7 @@
+import { execFileSync } from "node:child_process";
 import path from "node:path";
 import { expect, test, type Page } from "@playwright/test";
+import { backendEnv } from "../playwright.config";
 import { ownBackend } from "./own-backend";
 import { chatInput, openWorkspace } from "./workspace";
 import type { EventEnvelope } from "../src/shared/events/types.gen";
@@ -263,4 +265,33 @@ test("a later AI edit cannot hide a missing undo when the final files match", as
   await page.goto(page.url() + "/reply");
   await expect(page.getByText(undoNotice)).toBeVisible();
   await expect(page.getByText(differentFiles(file))).toHaveCount(0);
+});
+
+test("an old session's replay warns that its code is not the original", async ({ page }) => {
+  const { sessionId, button, file } = await openApprovedEdit(page);
+  await button("Submit").click();
+  await page.waitForURL(/\/submissions\/[0-9a-f-]+$/);
+  const change = (set: string) =>
+    execFileSync("psql", [
+      backendEnv.DATABASE_URL, "-v", "ON_ERROR_STOP=1",
+      "-c", `UPDATE candidate_sessions SET ${set} WHERE session_id = '${sessionId}'`,
+    ]);
+  const warning = page.getByRole("note");
+  const files = page.getByRole("button", { name: /\.py$/ });
+
+  await page.goto(page.url() + "/reply");
+  await expect(files).not.toHaveCount(0);
+  await expect(warning).toHaveCount(0);
+
+  // As sessions from before the starting code was kept.
+  change("starter_files = NULL");
+  await page.reload();
+  await expect(warning).toContainText("This may not be your original starting code");
+  await expect(page.getByRole("button", { name: file, exact: true })).toBeVisible();
+
+  // And its problem is gone: there is no code to fall back to.
+  change("challenge_id = 'e2e-gone'");
+  await page.reload();
+  await expect(warning).toContainText("Your starting code is not available");
+  await expect(files).toHaveCount(0);
 });

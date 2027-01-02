@@ -51,6 +51,7 @@ export async function MyRunReplyPage({ params }: ReplyPageProps) {
         backHref={`/submissions/${id}`}
         backLabel={t("reply_back_link")}
         data={data}
+        warning={run ? starterWarning(run) : undefined}
         notice={run ? noticeFor(run, submission.submitted_files) : undefined}
         emptyReplay={empty}
         emptyAnswer={empty}
@@ -63,20 +64,26 @@ export async function MyRunReplyPage({ params }: ReplyPageProps) {
   );
 }
 
-// What the replay cannot show exactly, if anything.
+// Set when the replay does not start from the candidate's own starting code.
+function starterWarning({ starter_source }: SessionReplyResponse) {
+  switch (starter_source) {
+    case "session":
+      return undefined;
+    case "current_problem":
+      return { title: t("reply_starter_current_title"), body: t("reply_starter_current") };
+    case "unavailable":
+      return { title: t("reply_starter_unavailable_title"), body: t("reply_starter_unavailable") };
+  }
+}
+
+// What else the replay cannot show exactly, if anything.
 function noticeFor(
   run: SessionReplyResponse,
   submitted: Record<string, string>,
 ): string | undefined {
   const notices = [];
   if (run.undo_history_incomplete) notices.push(t("reply_undo_incomplete"));
-  if (!run.starter_recorded) {
-    notices.push(t(
-      Object.keys(run.starter_files).length > 0
-        ? "reply_starter_not_recorded"
-        : "reply_starter_unavailable",
-    ));
-  } else {
+  if (run.starter_source === "session") {
     const files = unrecordedFiles(run.envelopes, run.starter_files, submitted);
     if (files.length) notices.push(t("reply_submission_differs", { params: { files: files.join(", ") } }));
   }

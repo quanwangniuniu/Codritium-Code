@@ -31,7 +31,7 @@ type sessionReply struct {
 	Variant               string            `json:"variant"`
 	Envelopes             []events.Envelope `json:"envelopes"`
 	StarterFiles          map[string]string `json:"starter_files"`
-	StarterRecorded       bool              `json:"starter_recorded"`
+	StarterSource         string            `json:"starter_source"`
 	UndoHistoryIncomplete bool              `json:"undo_history_incomplete"`
 }
 
@@ -218,18 +218,18 @@ func TestSessionReply_StartingCodeIsTheSnapshot(t *testing.T) {
 	}
 
 	for _, c := range []struct {
-		name     string
-		id       uuid.UUID
-		variant  string
-		recorded bool
-		files    map[string]string
+		name    string
+		id      uuid.UUID
+		variant string
+		source  string
+		files   map[string]string
 	}{
-		{"as-is", asIs, problems.VariantAsIs, true, map[string]string{"app.py": "x = 1  # hint\n", "util.py": "y = 1\n"}},
-		{"stripped", stripped, problems.VariantStripped, true, map[string]string{"app.py": "x = 1\n", "util.py": "y = 1\n"}},
-		{"old", old, problems.VariantAsIs, false, map[string]string{"app.py": "edited = True\n", "util.py": "edited = True\n"}},
+		{"as-is", asIs, problems.VariantAsIs, "session", map[string]string{"app.py": "x = 1  # hint\n", "util.py": "y = 1\n"}},
+		{"stripped", stripped, problems.VariantStripped, "session", map[string]string{"app.py": "x = 1\n", "util.py": "y = 1\n"}},
+		{"old", old, problems.VariantAsIs, "current_problem", map[string]string{"app.py": "edited = True\n", "util.py": "edited = True\n"}},
 	} {
 		got, code := h.get(t, c.id.String(), u)
-		if code != http.StatusOK || got.Variant != c.variant || got.StarterRecorded != c.recorded || !reflect.DeepEqual(got.StarterFiles, c.files) {
+		if code != http.StatusOK || got.Variant != c.variant || got.StarterSource != c.source || !reflect.DeepEqual(got.StarterFiles, c.files) {
 			t.Errorf("%s: status %d, %+v", c.name, code, got)
 		}
 	}
@@ -238,7 +238,7 @@ func TestSessionReply_StartingCodeIsTheSnapshot(t *testing.T) {
 	if _, err := h.Pool.Exec(ctx, `DELETE FROM problem_tests`); err != nil {
 		t.Fatal(err)
 	}
-	if got, code := h.get(t, stripped.String(), u); code != http.StatusOK || !got.StarterRecorded || got.StarterFiles["app.py"] != "x = 1\n" {
+	if got, code := h.get(t, stripped.String(), u); code != http.StatusOK || got.StarterSource != "session" || got.StarterFiles["app.py"] != "x = 1\n" {
 		t.Errorf("missing hidden test: status %d, %+v", code, got)
 	}
 
@@ -261,20 +261,23 @@ func TestSessionReply_OldSessionOfAClosedProblem(t *testing.T) {
 
 	for _, c := range []struct {
 		name, change string
+		source       string
 		files        int
 	}{
-		{"open", `UPDATE problems SET status = 'published'`, 2},
-		{"disabled", `UPDATE problems SET status = 'disabled'`, 0},
-		{"draft", `UPDATE problems SET status = 'draft'`, 0},
-		{"needs Pro", `UPDATE problems SET status = 'published', category = 'company_premium'`, 0},
-		{"variant withdrawn", `UPDATE problems SET category = 'debugging', strip_variant = 'stripped-only'`, 0},
-		{"deleted", `DELETE FROM problems`, 0},
+		{"open", `UPDATE problems SET status = 'published'`, "current_problem", 2},
+		{"disabled", `UPDATE problems SET status = 'disabled'`, "unavailable", 0},
+		{"draft", `UPDATE problems SET status = 'draft'`, "unavailable", 0},
+		{"needs Pro", `UPDATE problems SET status = 'published', category = 'company_premium'`, "unavailable", 0},
+		{"variant withdrawn", `UPDATE problems SET category = 'debugging', strip_variant = 'stripped-only'`, "unavailable", 0},
+		{"no hidden test", `DELETE FROM problem_tests`, "unavailable", 0},
+		{"no starter files", `DELETE FROM problem_files`, "unavailable", 0},
+		{"deleted", `DELETE FROM problems`, "unavailable", 0},
 	} {
 		if _, err := h.Pool.Exec(t.Context(), c.change); err != nil {
 			t.Fatal(err)
 		}
 		got, code := h.get(t, id.String(), u)
-		if code != http.StatusOK || len(got.Envelopes) != 1 || got.StarterRecorded || got.StarterFiles == nil || len(got.StarterFiles) != c.files {
+		if code != http.StatusOK || len(got.Envelopes) != 1 || got.StarterSource != c.source || got.StarterFiles == nil || len(got.StarterFiles) != c.files {
 			t.Errorf("%s: status %d, %+v", c.name, code, got)
 		}
 	}

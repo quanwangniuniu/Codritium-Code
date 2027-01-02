@@ -35,11 +35,11 @@ export interface SessionReplyResponse {
   variant: string;
   started_at: string;
   envelopes: EventEnvelope[];
-  // The code the session began with. When starter_recorded is false the
-  // session is older than that record, and this is the problem's current code,
-  // or empty when the viewer can no longer open the problem.
+  // The code the replay starts from: the copy the session kept, or for a
+  // session too old to have one, the problem's current code. "unavailable" has
+  // no files: the viewer can no longer open the problem either.
   starter_files: Record<string, string>;
-  starter_recorded: boolean;
+  starter_source: "session" | "current_problem" | "unavailable";
   undo_history_incomplete: boolean;
 }
 

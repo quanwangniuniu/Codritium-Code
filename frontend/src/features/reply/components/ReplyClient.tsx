@@ -10,6 +10,7 @@ import {
   ChevronRight,
   BookOpen,
   ArrowUpRight,
+  TriangleAlert,
 } from "lucide-react";
 import { StepController } from "./StepController";
 import { FileTree } from "./FileTree";
@@ -35,7 +36,9 @@ export type ReplyClientProps = ReplySource & {
   subtitle: string;
   backHref: string;
   backLabel: string;
-  // Shown above the replay, e.g. that part of the recording is missing.
+  // Shown above the replay: that its code is not the original, and smaller
+  // gaps, e.g. that part of the recording is missing.
+  warning?: { title: string; body: string };
   notice?: string;
   emptyReplay: string;
   emptyAnswer: string;
@@ -53,6 +56,7 @@ export function ReplyClient(props: ReplyClientProps) {
     subtitle,
     backHref,
     backLabel,
+    warning,
     notice,
     data,
     emptyReplay,
@@ -197,6 +201,7 @@ export function ReplyClient(props: ReplyClientProps) {
         </div>
       </header>
 
+      {warning && <Warning {...warning} />}
       {notice && <Notice>{notice}</Notice>}
       {variant === "mine" && cumulative.failedSeqs.length > 0 && (
         <Notice>{t("reply_files_incomplete")}</Notice>
@@ -492,6 +497,21 @@ function SolutionAccordion({
           {body}
         </>
       )}
+    </div>
+  );
+}
+
+function Warning({ title, body }: { title: string; body: string }) {
+  return (
+    <div
+      role="note"
+      className="mb-4 flex gap-2.5 rounded-md border border-warning/40 bg-warning-soft px-3.5 py-3 text-[13px] text-ink"
+    >
+      <TriangleAlert size={17} strokeWidth={2} className="mt-px shrink-0 text-warning" />
+      <div>
+        <p className="m-0 font-semibold">{title}</p>
+        <p className="m-0 mt-0.5">{body}</p>
+      </div>
     </div>
   );
 }
