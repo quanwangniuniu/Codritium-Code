@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
+import { WifiOff } from "lucide-react";
 import { useRequireAuth } from "@/features/auth/hooks/useRequireAuth";
 import {
   ActivityBar,
@@ -210,6 +211,13 @@ export function WorkspacePage() {
           <button type="button" onClick={retry} className="shrink-0 font-semibold text-ide-warn underline">
             {t("workspace_retry")}
           </button>
+        </div>
+      )}
+      {/* Submit stays possible: the backend compares the files itself. */}
+      {chat.connectionLost && (
+        <div role="alert" className="flex shrink-0 items-center justify-center gap-2 border-b border-ide-warn/40 bg-ide-side px-3 py-2 text-xs text-ide-text">
+          <WifiOff size={14} className="shrink-0 text-ide-warn" />
+          {t("workspace_connection_lost")}
         </div>
       )}
       <div className="flex min-h-0 flex-1">

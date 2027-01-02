@@ -31,6 +31,35 @@ async function expectNextMessageWorks(page: Page) {
   await expect(page.getByText("Okay.")).toBeVisible();
 }
 
+const connectionLost = (page: Page) => page.getByRole("alert").filter({ hasText: "Connection lost" });
+
+test("the page says so while the stream is down, and Submit stays possible", async ({ page }) => {
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  await expect(button(page, "Submit")).toBeEnabled();
+  await expect(connectionLost(page)).toHaveCount(0);
+  line.cut();
+  await expect(connectionLost(page)).toBeVisible();
+  await expect(button(page, "Submit")).toBeEnabled();
+  line.restore();
+  await expect(connectionLost(page)).toHaveCount(0);
+  await expectNextMessageWorks(page);
+});
+
+test("a connection that died without an error is replaced", async ({ page }) => {
+  await page.clock.install();
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  line.freeze();
+  expect((await send(page, "hello")).status()).toBe(202);
+  await page.waitForTimeout(1_000); // the AI is done by now
+  await expect(page.getByText("Okay.")).toHaveCount(0);
+
+  await page.clock.fastForward(60_000);
+  await expect(page.getByText("Okay.")).toHaveCount(1);
+  await expect(page.getByPlaceholder("Ask AI…", { exact: true })).toBeVisible();
+});
+
 test("a turn that ended while the stream was down ends on the page too", async ({ page }) => {
   const line = await streamLine(page);
   const sessionId = await openWorkspace(page);

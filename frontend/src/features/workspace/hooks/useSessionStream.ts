@@ -2,6 +2,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import { workspaceApi } from "@/features/workspace/api";
+import { keepStreamOpen } from "@/features/workspace/lib/live-stream";
 import type { ReplyChunk, StreamEnvelope, StreamReady } from "../types";
 
 export interface UseSessionStreamOpts {
@@ -14,18 +15,17 @@ export interface UseSessionStreamOpts {
   onReplyText: (chunk: ReplyChunk) => void;
 }
 
-// useSessionStream opens a single EventSource to
-// GET /api/sessions/{id}/stream and demultiplexes its SSE event types —
-// "agent_event" (structured envelopes), "message" (assistant text) and
-// "ready" (caught up with the backend). They reach the caller through callbacks so
-// downstream state stays caller-owned. Auto-reconnect on error;
-// idempotent close on unmount; idle when sessionId is null.
+// useSessionStream follows GET /api/sessions/{id}/stream and demultiplexes its
+// SSE event types: "agent_event" (structured envelopes), "message" (assistant
+// text) and "ready" (caught up with the backend). They reach the caller through
+// callbacks so downstream state stays caller-owned. It reconnects by itself;
+// `lost` is true while that takes long enough to tell the user. Idle when
+// sessionId is null.
 export function useSessionStream(
   sessionId: string | null,
   opts: UseSessionStreamOpts,
-): { connected: boolean } {
-  const [connected, setConnected] = useState(false);
-  const esRef = useRef<EventSource | null>(null);
+): { lost: boolean } {
+  const [lost, setLost] = useState(false);
   const optsRef = useRef(opts);
   // Keep latest callbacks live without resubscribing on every render.
   useEffect(() => {
@@ -34,47 +34,20 @@ export function useSessionStream(
 
   useEffect(() => {
     if (!sessionId) return;
-    let cancelled = false;
-    let retry: ReturnType<typeof setTimeout> | null = null;
-
-    const connect = () => {
-      if (cancelled) return;
-      const es = new EventSource(
-        workspaceApi.streamURL(sessionId, optsRef.current.onConnect()),
-        { withCredentials: true },
-      );
-      esRef.current = es;
-
-      es.onopen = () => setConnected(true);
-      es.onerror = () => {
-        setConnected(false);
-        es.close();
-        if (!cancelled) retry = setTimeout(connect, 1500);
-      };
-      const on = <T,>(type: string, handle: (data: T) => void) =>
-        es.addEventListener(type, (e) => {
-          try {
-            handle(JSON.parse((e as MessageEvent).data) as T);
-          } catch (err) {
-            console.error(`session stream: bad ${type}:`, err);
-          }
-        });
-      on<StreamReady>("ready", (ready) => optsRef.current.onReady(ready));
-      on<StreamEnvelope>("agent_event", (env) => optsRef.current.onEnvelope(env));
-      on<ReplyChunk>("message", (chunk) => optsRef.current.onReplyText(chunk));
-    };
-
-    connect();
+    const close = keepStreamOpen(
+      () => workspaceApi.streamURL(sessionId, optsRef.current.onConnect()),
+      {
+        ready: (ready) => optsRef.current.onReady(ready),
+        agent_event: (env) => optsRef.current.onEnvelope(env),
+        message: (chunk) => optsRef.current.onReplyText(chunk),
+      },
+      setLost,
+    );
     return () => {
-      cancelled = true;
-      if (retry) clearTimeout(retry);
-      if (esRef.current) {
-        esRef.current.close();
-        esRef.current = null;
-      }
-      setConnected(false);
+      close();
+      setLost(false);
     };
   }, [sessionId]);
 
-  return { connected };
+  return { lost };
 }

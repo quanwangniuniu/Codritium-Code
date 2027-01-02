@@ -235,7 +235,7 @@ export function useSessionEvents({
     }),
     [sessionId, readSession, onReady, onEnvelope, onReplyText],
   );
-  useSessionStream(sessionId, streamOpts);
+  const { lost: connectionLost } = useSessionStream(sessionId, streamOpts);
 
   const send = async (text: string): Promise<SendOutcome> => {
     if (!sessionId) {
@@ -344,5 +344,5 @@ export function useSessionEvents({
     }
   };
 
-  return { ...turn, send, stop };
+  return { ...turn, connectionLost, send, stop };
 }

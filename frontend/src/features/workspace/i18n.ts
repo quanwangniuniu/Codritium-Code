@@ -90,6 +90,7 @@ export const workspaceEn = {
   tutor_submitted: "Submitted — review your decisions in the timeline",
   tutor_tab_label: "Codritium Tips",
   tutor_thinking: "Tutor is thinking…",
+  workspace_connection_lost: "Connection lost. Reconnecting… New AI replies will show up once it’s back. If this lasts, reload the page; your code is saved.",
   workspace_exit_action: "Leave",
   workspace_exit_aria: "Back to problem brief",
   workspace_exit_body: "You'll return to the problem brief. Your in-progress edits stay saved for this problem.",

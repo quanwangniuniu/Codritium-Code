@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"time"
 
 	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/sessions"
@@ -22,6 +24,11 @@ import (
 // streamBatch is how many events are read from the table at a time.
 const streamBatch = 100
 
+// streamHeartbeat is how often a stream sends "ping". The editor takes a
+// connection that has been silent for SILENCE_MS (frontend
+// workspace/lib/live-stream.ts) for dead, so that must stay well above this.
+const streamHeartbeat = 15 * time.Second
+
 // SessionStream is GET /api/sessions/{id}/stream. It is a long-lived SSE
 // connection that pushes these SSE event types (chat_loop_skeleton §6):
 //
@@ -29,6 +36,8 @@ const streamBatch = 100
 //	event: message       ← assistant text: {turn_index, text, start}
 //	event: ready         ← {seq, open_turns}: once, when the client has all
 //	                       that happened before it connected
+//	event: ping          ← {}: every streamHeartbeat, so that the client can
+//	                       tell a quiet stream from a dead connection
 //
 // Frontend subscribes once per session; one EventSource handles all of
 // them. Spec §5 keeps text off session_events; the text path goes
@@ -113,6 +122,8 @@ func (h Handler) sessionStream(w http.ResponseWriter, r *http.Request) {
 		}
 		return writeSSE(w, "ready", streamReady{Seq: out.seq, OpenTurns: open})
 	}
+	heartbeat := time.NewTicker(cmp.Or(h.Heartbeat, streamHeartbeat))
+	defer heartbeat.Stop()
 	for {
 		if err := send(r.Context()); err != nil {
 			// Closing the connection is the recovery: the client comes back
@@ -130,6 +141,8 @@ func (h Handler) sessionStream(w http.ResponseWriter, r *http.Request) {
 			send = out.sendEvents
 		case <-newText:
 			send = out.sendText
+		case <-heartbeat.C:
+			send = out.sendPing
 		}
 	}
 }
@@ -237,6 +250,10 @@ func (f *sessionFeed) sendText(context.Context) error {
 	}
 	f.text = next
 	return nil
+}
+
+func (f *sessionFeed) sendPing(context.Context) error {
+	return writeSSE(f.w, "ping", struct{}{})
 }
 
 func writeSSE(w http.ResponseWriter, eventType string, payload any) error {

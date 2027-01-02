@@ -6,6 +6,7 @@ package agent
 
 import (
 	"net/http"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
 
@@ -25,6 +26,7 @@ type Handler struct {
 	Sessions  SessionOwner
 	Events    *events.Store
 	Text      *llm.TextBroadcaster
+	Heartbeat time.Duration // how often a stream pings; 0 means streamHeartbeat
 }
 
 func (h Handler) Routes(rt *httpx.Router) {
