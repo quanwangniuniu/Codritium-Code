@@ -40,6 +40,7 @@ export interface SessionReplyResponse {
   // or empty when the viewer can no longer open the problem.
   starter_files: Record<string, string>;
   starter_recorded: boolean;
+  undo_history_incomplete: boolean;
 }
 
 // Null when there is no such session, or it is someone else's.

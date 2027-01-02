@@ -1,9 +1,11 @@
 import React from "react";
+import { createHash } from "node:crypto";
 import { renderToStaticMarkup } from "react-dom/server";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import type { EventEnvelope, EventKind, EventPayloads } from "@/shared/events/types.gen";
 import { applyPatches, patchCursorFromEnvelopeSeq } from "../lib/diff-engine";
 import type { ReplyEnvelope } from "../types";
+import { unrecordedFiles } from "../lib/session-replay";
 import { buildTrack } from "../components/replay-track";
 import { StepController } from "../components/StepController";
 
@@ -233,6 +235,134 @@ describe("the files during a session's replay", () => {
     expect(card).toContain("Edit applied with your changes");
     expect(card).toContain("MIN = 2");
     expect(card).toContain("MIN = 3");
+  });
+
+  // The candidate took edit `id` back out.
+  const revert = (seq: number, id: string, revert_method: string, files_affected?: string[]) =>
+    event(seq, "candidate_reverted_edit", { original_tool_use_id: id, revert_method, files_affected });
+
+  it.each(["undo", "git_revert", "manual_undo"])("go back to before an edit after: %s", (method) => {
+    const run = [
+      propose(1, "a"), approve(2, "a"), result(3, "a", wrote), revert(4, "a", method, ["app.py"]),
+      propose(5, "b", { path: undefined, after_content: undefined, input: { path: "app.py", content: "MIN = 3\n" } }),
+    ];
+    expect(fileAt(run, 3).files["app.py"]).toBe(EDITED);
+    expect(fileAt(run, 4)).toMatchObject({ files: { "app.py": START }, lastTouchedFile: "app.py", failedSeqs: [] });
+    expect(text(track(run).steps[4].card)).toContain("- MIN = 1 - print(MIN) + MIN = 3");
+  });
+
+  it("go back one edit at a time", () => {
+    const again = { path: "app.py", after_content: "MIN = 3\nprint(MIN)\n" };
+    const run = [
+      propose(1, "a"), result(2, "a", wrote),
+      propose(3, "b", { ...again, input: { path: "app.py", old_text: "MIN = 2", new_text: "MIN = 3" } }), result(4, "b", again),
+      revert(5, "b", "undo"), revert(6, "a", "undo"),
+    ];
+    expect(fileAt(run, 5)).toMatchObject({ files: { "app.py": EDITED }, failedSeqs: [] });
+    expect(fileAt(run, 6)).toMatchObject({ files: { "app.py": START }, failedSeqs: [] });
+  });
+
+  it("keep what the candidate typed before an edit that is reverted", () => {
+    // Typing is not an event. It first shows in what the next edit produces.
+    const typed = { path: "app.py", after_content: `${EDITED}# mine\n` };
+    const run = [propose(1, "a", typed), result(2, "a", typed), revert(3, "a", "undo")];
+    expect(fileAt(run, 3)).toMatchObject({ files: { "app.py": `${START}# mine\n` }, failedSeqs: [] });
+  });
+
+  it("lose a file again when the edit that created it is reverted", () => {
+    const created = { path: "new.py", after_content: "x = 1\n" };
+    const run = [
+      propose(1, "a", { ...created, input: { path: "new.py", new_text: "x = 1\n" } }),
+      result(2, "a", created), revert(3, "a", "git_revert", ["new.py"]),
+    ];
+    expect(fileAt(run, 2).files["new.py"]).toBe("x = 1\n");
+    expect(fileAt(run, 3)).toEqual({ files: { "app.py": START }, lastTouchedFile: null, failedSeqs: [] });
+  });
+
+  it("are marked as not exact when a revert does not say what is left", () => {
+    const later = { path: "app.py", after_content: "MIN = 9\n" };
+    const edits = [propose(1, "a"), result(2, "a", wrote), propose(3, "b", later), result(4, "b", later)];
+    // Written over with something else, and an edit that others were made on top of.
+    for (const unclear of [revert(5, "b", "overwrite", ["app.py"]), revert(5, "a", "git_revert", ["app.py"])]) {
+      const run = [
+        ...edits, unclear,
+        propose(6, "c", { ...wrote, input: { path: "app.py", content: EDITED } }), result(7, "c", wrote),
+        revert(8, "c", "undo"),
+      ];
+      expect(fileAt(run, 5)).toMatchObject({ files: { "app.py": "MIN = 9\n" }, failedSeqs: [5] });
+      expect(fileAt(run, 7).files["app.py"]).toBe(EDITED);
+      // The card shows a change to the file, not a new file.
+      expect(text(track(run).steps[5].card)).toContain("- MIN = 9 + MIN = 2");
+      // What edit c replaced was never known.
+      expect(fileAt(run, 8).failedSeqs).toEqual([5, 8]);
+    }
+  });
+
+  const hash = (s: string) => "sha256:" + createHash("sha256").update(s).digest("hex");
+
+  it("verifies both the previous replay copy and a reconstructed pre-edit file", () => {
+    const typed = "# 직접 작성\n";
+    for (const extra of ["", typed]) {
+      const original = START + extra;
+      const after = { ...wrote, after_content: EDITED + extra };
+      const run = [
+        propose(1, "a", { ...after, before_hash: hash(original), after_hash: hash(after.after_content) }),
+        result(2, "a", after), revert(3, "a", "undo"),
+      ];
+      expect(fileAt(run, 3)).toMatchObject({ files: { "app.py": original }, failedSeqs: [] });
+    }
+  });
+
+  it("does not silently restore a stale starter if it cannot prove the original", () => {
+    const original = START + "# MIN = 2\n";
+    const after = EDITED + "# MIN = 2\n";
+    for (const input of [
+      { content: after },
+      { old_text: "MIN = 1", new_text: "MIN = 2" }, // ambiguous
+      { old_text: "wrong", new_text: "print" }, // unique but wrong hash
+    ]) {
+      const run = [
+        propose(1, "a", { input, before_hash: hash(original), after_hash: hash(after), after_content: after }),
+        result(2, "a", { ...wrote, after_content: after }),
+      ];
+      expect(fileAt([...run, revert(3, "a", "undo")], 3))
+        .toMatchObject({ files: { "app.py": after }, failedSeqs: [3] });
+      for (const restored_content of [original, ""]) {
+        const undo = event(3, "candidate_reverted_edit", {
+          original_tool_use_id: "a", revert_method: "manual_undo", files_affected: ["app.py"], restored_content,
+        });
+        expect(fileAt([...run, undo], 3)).toMatchObject({ files: { "app.py": restored_content }, failedSeqs: [] });
+      }
+    }
+  });
+
+  it("does not confuse an unavailable starter with a newly created file", () => {
+    const run = [
+      propose(1, "a", { input: { content: EDITED }, before_hash: hash(START), after_hash: hash(EDITED) }),
+      result(2, "a", wrote), revert(3, "a", "undo"),
+    ];
+    const { patches } = buildTrack({
+      variant: "mine", data: { envelopes: run, starterFiles: {}, files: {}, explanationMd: "" },
+    });
+    expect(applyPatches({}, patches, patches.length)).toMatchObject({ files: { "app.py": EDITED }, failedSeqs: [3] });
+  });
+
+  it("finds the path on a result without a proposal, and flags missing evidence", () => {
+    const run = [result(2, "a", wrote)];
+    expect(fileAt([...run, revert(3, "a", "undo")], 3).failedSeqs).toEqual([3]);
+    const undo = event(3, "candidate_reverted_edit", {
+      original_tool_use_id: "a", revert_method: "manual_undo", restored_content: START,
+    });
+    expect(fileAt([...run, undo], 3)).toMatchObject({ files: { "app.py": START }, failedSeqs: [] });
+    expect(fileAt([revert(4, "missing", "undo")], 4).failedSeqs).toEqual([4]);
+  });
+
+  it("are compared with the submitted ones, which also have what was typed", () => {
+    const run = [propose(1, "a"), result(2, "a", wrote)];
+    const starter = { "app.py": START, "other.py": "x\n" };
+    const differs = (submitted: Record<string, string>) => unrecordedFiles(run, starter, submitted);
+    expect(differs({ "app.py": EDITED, "other.py": "x\n" })).toEqual([]);
+    expect(differs({ "app.py": START, "other.py": "x\n", "mine.py": "" })).toEqual(["app.py", "mine.py"]);
   });
 
   it("can be emptied", () => {

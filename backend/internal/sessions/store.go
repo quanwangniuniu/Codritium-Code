@@ -28,15 +28,16 @@ const ReuseWindow = 24 * time.Hour
 
 // Session is one candidate_sessions row.
 type Session struct {
-	ID            uuid.UUID
-	UserID        uuid.UUID
-	ChallengeSlug string
-	Difficulty    string
-	Variant       string // problems.VariantAsIs | problems.VariantStripped
-	Mode          string
-	StartedAt     time.Time
-	SubmittedAt   *time.Time
-	TotalTurns    int
+	ID                    uuid.UUID
+	UserID                uuid.UUID
+	ChallengeSlug         string
+	Difficulty            string
+	Variant               string // problems.VariantAsIs | problems.VariantStripped
+	Mode                  string
+	StartedAt             time.Time
+	SubmittedAt           *time.Time
+	TotalTurns            int
+	UndoHistoryIncomplete bool
 }
 
 // Attempted is a problem the user has opened, with the latest start.
@@ -52,9 +53,11 @@ type Store struct{ Pool *pgxpool.Pool }
 func (s Store) GetOwned(ctx context.Context, id uuid.UUID, u *auth.User) (*Session, error) {
 	sess := &Session{ID: id}
 	err := s.Pool.QueryRow(ctx, `
-		SELECT user_id, challenge_id, difficulty, variant, COALESCE(mode, ''), started_at, submitted_at, total_turns
+		SELECT user_id, challenge_id, difficulty, variant, COALESCE(mode, ''), started_at, submitted_at, total_turns,
+		       undo_history_incomplete
 		FROM candidate_sessions WHERE session_id = $1`, id,
-	).Scan(&sess.UserID, &sess.ChallengeSlug, &sess.Difficulty, &sess.Variant, &sess.Mode, &sess.StartedAt, &sess.SubmittedAt, &sess.TotalTurns)
+	).Scan(&sess.UserID, &sess.ChallengeSlug, &sess.Difficulty, &sess.Variant, &sess.Mode,
+		&sess.StartedAt, &sess.SubmittedAt, &sess.TotalTurns, &sess.UndoHistoryIncomplete)
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -156,10 +159,10 @@ func (s Store) Attempted(ctx context.Context, userID uuid.UUID) ([]Attempted, er
 var ErrAlreadySubmitted = errors.New("session already submitted")
 
 // ClaimSubmission closes the session in the transaction that saves its submission.
-func ClaimSubmission(ctx context.Context, tx pgx.Tx, id, userID uuid.UUID) error {
+func ClaimSubmission(ctx context.Context, tx pgx.Tx, id, userID uuid.UUID, undoHistoryIncomplete bool) error {
 	tag, err := tx.Exec(ctx, `
-		UPDATE candidate_sessions SET submitted_at = now()
-		WHERE session_id = $1 AND user_id = $2 AND submitted_at IS NULL`, id, userID)
+		UPDATE candidate_sessions SET submitted_at = now(), undo_history_incomplete = $3
+		WHERE session_id = $1 AND user_id = $2 AND submitted_at IS NULL`, id, userID, undoHistoryIncomplete)
 	if err != nil {
 		return err
 	}

@@ -29,8 +29,9 @@ type sessionReply struct {
 	// StarterFiles is the code the session began with. When StarterRecorded
 	// is false the session is older than that record, and this is the
 	// problem's current code instead, or empty when there is none to show.
-	StarterFiles    map[string]string `json:"starter_files"`
-	StarterRecorded bool              `json:"starter_recorded"`
+	StarterFiles          map[string]string `json:"starter_files"`
+	StarterRecorded       bool              `json:"starter_recorded"`
+	UndoHistoryIncomplete bool              `json:"undo_history_incomplete"`
 }
 
 // getSessionReply returns one of the caller's own sessions, event by event.
@@ -73,14 +74,15 @@ func (h Handler) getSessionReply(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	httpx.JSON(w, http.StatusOK, sessionReply{
-		Source:          "user_session",
-		SessionID:       id,
-		Challenge:       sess.ChallengeSlug,
-		Variant:         variant,
-		StartedAt:       sess.StartedAt.UTC().Format(time.RFC3339Nano),
-		Envelopes:       envelopes,
-		StarterFiles:    starter,
-		StarterRecorded: recorded,
+		Source:                "user_session",
+		SessionID:             id,
+		Challenge:             sess.ChallengeSlug,
+		Variant:               variant,
+		StartedAt:             sess.StartedAt.UTC().Format(time.RFC3339Nano),
+		Envelopes:             envelopes,
+		StarterFiles:          starter,
+		StarterRecorded:       recorded,
+		UndoHistoryIncomplete: sess.UndoHistoryIncomplete,
 	})
 }
 

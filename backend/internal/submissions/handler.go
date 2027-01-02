@@ -70,6 +70,8 @@ type submitRequest struct {
 	// chat): the submit fails with 409 rather than drop a backend change
 	// the editor has not seen.
 	BaseHashes map[string]string `json:"base_hashes,omitempty"`
+	// Reported by the editor for replay only. This does not affect grading.
+	UndoHistoryIncomplete bool `json:"undo_history_incomplete,omitempty"`
 }
 
 // submit validates, runs the problem's sample test (if any) so a broken
@@ -155,7 +157,10 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	starter := prob.Starter.Variant(req.Variant)
 
-	draft := Draft{UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID}
+	draft := Draft{
+		UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID,
+		UndoHistoryIncomplete: req.UndoHistoryIncomplete,
+	}
 	if !h.passesSampleTest(w, r, prob, &draft) {
 		return
 	}

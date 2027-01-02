@@ -1,8 +1,9 @@
 // Pure state transitions for the workspace. The hooks in ../hooks call
 // these inside setSession updaters so the logic is testable without React.
 
+import type { CandidateRevertedEdit } from "@/shared/events/types.gen";
 import { diffStats, unifiedDiff } from "@/shared/lib/diff";
-import type { ProblemSession } from "./session-store";
+import type { AppliedEdit, ProblemSession } from "./session-store";
 import type {
   ChatMessage,
   EditorPaneState,
@@ -49,6 +50,56 @@ export function applyFileChange(
     fileContents: { ...prev.fileContents, [path]: content },
     editorPanes: nextPanes,
     openTabs: nextPanes[0]?.tabs ?? prev.openTabs,
+  };
+}
+
+// Only user edits can undo a tool result. Syncs and incoming AI edits also
+// update the buffer, but must never emit candidate activity.
+export function applyManualChange(
+  session: ProblemSession,
+  path: string,
+  content: string,
+  dirty?: boolean,
+): ProblemSession {
+  const next = applyFileChange(session, path, content, dirty);
+  if (session.fileContents[path] === content || !session.appliedEdits) return next;
+  return { ...next, appliedEdits: markUndone(session.appliedEdits, path, content) };
+}
+
+// A file that is again what it was before its last edit has that edit undone.
+// One that is again what an undone edit made of it has that edit back, and with
+// it those before. The undone edits of a file are always its last ones.
+function markUndone(edits: AppliedEdit[], path: string, content: string): AppliedEdit[] {
+  const back = edits.findLastIndex((e) => e.path === path && e.undoOrder !== undefined && e.after === content);
+  if (back >= 0) {
+    return edits.map((e, i) => (e.path === path && i <= back ? { ...e, undoOrder: undefined } : e));
+  }
+  const last = edits.findLast((e) => e.path === path && e.undoOrder === undefined);
+  if (last?.before !== content) return edits;
+  // Redo and acknowledgements can leave gaps. Use the largest outstanding
+  // number, not the queue length or the order the AI applied the edits in.
+  const undoOrder = 1 + edits.reduce((max, e) => Math.max(max, e.undoOrder ?? 0), 0);
+  return edits.map((e) => (e === last ? { ...e, undoOrder } : e));
+}
+
+// One timeline across all files, in the order the user undid the edits.
+export function pendingReverts(session: ProblemSession): CandidateRevertedEdit[] {
+  return (session.appliedEdits ?? [])
+    .filter((e): e is AppliedEdit & { undoOrder: number } => e.undoOrder !== undefined)
+    .sort((a, b) => a.undoOrder - b.undoOrder)
+    .map((e) => ({
+      original_tool_use_id: e.id,
+      revert_method: "manual_undo",
+      files_affected: [e.path],
+      restored_content: e.before,
+    }));
+}
+
+// Either a 204 or the corresponding stream event confirms the write.
+export function acknowledgeRevert(session: ProblemSession, id: string): ProblemSession {
+  return {
+    ...session,
+    appliedEdits: session.appliedEdits?.filter((entry) => entry.id !== id),
   };
 }
 
@@ -311,7 +362,19 @@ export function applyToolResult(
     return next;
   }
   if (editedSinceApproval(session, toolUseId, result)) return next;
-  return applyFileChange(next, result.path, result.afterContent);
+  const { path, afterContent: after } = result;
+  const changed = applyFileChange(next, path, after);
+  const before = session.fileContents[path];
+  // Clearing a newly created file leaves an empty file, not a deletion.
+  if (before === undefined || before === after) return changed;
+  // An older undo can no longer be replayed after a new edit on this file.
+  const previous = session.appliedEdits ?? [];
+  const edits = previous.filter((e) => e.path !== path || e.undoOrder === undefined);
+  return {
+    ...changed,
+    appliedEdits: [...edits, { id: toolUseId, path, before, after }],
+    ...(edits.length < previous.length ? { undoHistoryIncomplete: true } : {}),
+  };
 }
 
 // Closes the open proposals nobody can decide on any more; by default all.

@@ -158,6 +158,7 @@ export type CandidateRevertedEdit = {
   original_tool_use_id: string;
   revert_method: string;
   files_affected?: string[];
+  restored_content?: string;
   next_action_kind?: string;
   next_action_ref?: string;
 };

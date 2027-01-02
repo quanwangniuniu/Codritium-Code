@@ -154,6 +154,33 @@ func TestPostEvent_CandidateRevertedEditHappy(t *testing.T) {
 	}
 }
 
+func TestPostEvent_ManualUndoContent(t *testing.T) {
+	pool := testutil.Pool(t)
+	alice := testutil.NewUser(t, pool, "user")
+	sid := createSessionFor(t, pool, alice)
+	deps := Handler{Pool: pool, Events: events.NewStore(pool)}
+	body := `{"session_id":"` + sid.String() + `","kind":"candidate_reverted_edit",
+		"payload":{"original_tool_use_id":"tu-1","revert_method":"manual_undo",
+		"files_affected":["a.py"],"restored_content":""}}`
+	if rr := sendEvent(t, deps, alice, strings.Replace(body, `["a.py"]`, `["a.py","b.py"]`, 1)); rr.Code != http.StatusBadRequest {
+		t.Fatalf("ambiguous snapshot status=%d want 400", rr.Code)
+	}
+	for range 2 { // A page refresh retried before the response arrived.
+		if rr := sendEvent(t, deps, alice, body); rr.Code != http.StatusNoContent {
+			t.Fatalf("status=%d want 204; body=%s", rr.Code, rr.Body.String())
+		}
+	}
+	var restored string
+	var count int
+	err := pool.QueryRow(context.Background(),
+		`SELECT count(*), min(payload->>'restored_content') FROM session_events WHERE session_id=$1 AND kind='candidate_reverted_edit'`,
+		sid,
+	).Scan(&count, &restored)
+	if err != nil || count != 1 || restored != "" {
+		t.Fatalf("expected one empty file: count=%d restored=%q err=%v", count, restored, err)
+	}
+}
+
 func TestPostEvent_UnknownPayloadFieldRejected(t *testing.T) {
 	pool := testutil.Pool(t)
 	alice := testutil.NewUser(t, pool, "user")

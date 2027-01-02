@@ -19,18 +19,20 @@ import (
 	"codritium/backend/internal/problems/importer"
 	"codritium/backend/internal/replay"
 	"codritium/backend/internal/sessions"
+	"codritium/backend/internal/submissions"
 )
 
 const slug = "zz-replay-test"
 
 // sessionReply is the part of the response the replay page reads.
 type sessionReply struct {
-	SessionID       uuid.UUID         `json:"session_id"`
-	Challenge       string            `json:"challenge_slug"`
-	Variant         string            `json:"variant"`
-	Envelopes       []events.Envelope `json:"envelopes"`
-	StarterFiles    map[string]string `json:"starter_files"`
-	StarterRecorded bool              `json:"starter_recorded"`
+	SessionID             uuid.UUID         `json:"session_id"`
+	Challenge             string            `json:"challenge_slug"`
+	Variant               string            `json:"variant"`
+	Envelopes             []events.Envelope `json:"envelopes"`
+	StarterFiles          map[string]string `json:"starter_files"`
+	StarterRecorded       bool              `json:"starter_recorded"`
+	UndoHistoryIncomplete bool              `json:"undo_history_incomplete"`
 }
 
 type fixture struct{ replay.Handler }
@@ -140,6 +142,37 @@ func TestSessionReply_ReplaysTheSessionAskedFor(t *testing.T) {
 	if got, _ := h.get(t, newer.String(), u); len(got.Envelopes) != 1 || got.Envelopes[0].Kind != "turn_completed" {
 		t.Fatalf("newer session: %+v", got)
 	}
+}
+
+func TestSessionReply_UndoWarningBelongsToTheSubmittedSession(t *testing.T) {
+	h, p := setup(t)
+	u := testutil.NewUser(t, h.Pool, "user")
+	id := h.newSession(t, u, p, problems.VariantAsIs)
+	other := h.newSession(t, u, p, problems.VariantAsIs)
+	store := submissions.Store{Pool: h.Pool}
+	draft := submissions.Draft{
+		UserID: u.ID, SessionID: &id, ProblemID: uuid.MustParse(p.ID),
+		Code: p.Starter.Variant(problems.VariantAsIs), Variant: problems.VariantAsIs,
+		UndoHistoryIncomplete: true,
+	}
+	check := func(session uuid.UUID, want bool) {
+		t.Helper()
+		got, status := h.get(t, session.String(), u)
+		if status != http.StatusOK || got.UndoHistoryIncomplete != want {
+			t.Fatalf("status=%d undo_history_incomplete=%v, want 200 and %v", status, got.UndoHistoryIncomplete, want)
+		}
+	}
+	// A failed update rolls back the session claim and its warning together.
+	missing := uuid.New()
+	if _, err := store.Save(t.Context(), draft, &missing); err != submissions.ErrNotFound {
+		t.Fatalf("missing submission returned %v", err)
+	}
+	check(id, false)
+	if _, err := store.Save(t.Context(), draft, nil); err != nil {
+		t.Fatal(err)
+	}
+	check(id, true)
+	check(other, false)
 }
 
 // Every event comes back, in order, however long the session was.

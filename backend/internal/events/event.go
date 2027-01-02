@@ -295,8 +295,11 @@ type CandidateRevertedEdit struct {
 	OriginalToolUseID string   `json:"original_tool_use_id"`
 	RevertMethod      string   `json:"revert_method"` // undo | git_revert | overwrite | manual_undo
 	FilesAffected     []string `json:"files_affected,omitempty"`
-	NextActionKind    string   `json:"next_action_kind,omitempty"` // new_prompt | manual_edit | reject_new_proposal | exit_plan_mode
-	NextActionRef     string   `json:"next_action_ref,omitempty"`
+	// A single-file manual undo can restore text the user typed before
+	// approval and that no earlier event contains. Empty is a valid file.
+	RestoredContent *string `json:"restored_content,omitempty"`
+	NextActionKind  string  `json:"next_action_kind,omitempty"` // new_prompt | manual_edit | reject_new_proposal | exit_plan_mode
+	NextActionRef   string  `json:"next_action_ref,omitempty"`
 }
 
 func (CandidateRevertedEdit) Kind() string   { return "candidate_reverted_edit" }

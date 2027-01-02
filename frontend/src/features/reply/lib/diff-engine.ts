@@ -25,7 +25,14 @@ export interface FilePatch {
   content: string | null;
 }
 
-export type Patch = SnippetPatch | FilePatch;
+// The file is gone: the edit that created it was reverted.
+export interface RemovePatch {
+  seq: number;
+  file_path: string;
+  removed: true;
+}
+
+export type Patch = SnippetPatch | FilePatch | RemovePatch;
 
 export interface PatchExtractInput {
   session_id: string;
@@ -63,7 +70,8 @@ export function extractPatches(envelopes: PatchExtractInput[]): SnippetPatch[] {
 export interface CumulativeState {
   // filename -> current content after applying all patches through cursor
   files: Record<string, string>;
-  // most recently applied patch's file (drives the file-tree highlight)
+  // most recently applied patch's file (drives the file-tree highlight); null
+  // when that file is not there
   lastTouchedFile: string | null;
   // patches that could not be applied (before string not found, or content not
   // recorded): the files are then not exactly what they were
@@ -71,12 +79,24 @@ export interface CumulativeState {
 }
 
 // The proposal card and the file viewer must agree on the result of each edit.
-// A missing recording or a snippet that no longer matches leaves the file alone.
-export function applyPatch(current: string, patch: Patch): string | null {
-  if ("content" in patch) return patch.content;
+// A missing recording or a snippet that no longer matches leaves the file alone
+// and returns false.
+export function applyPatch(files: Record<string, string>, patch: Patch): boolean {
+  const path = patch.file_path;
+  if ("removed" in patch) {
+    delete files[path];
+    return true;
+  }
+  if ("content" in patch) {
+    if (patch.content === null) return false;
+    files[path] = patch.content;
+    return true;
+  }
+  const current = files[path] ?? "";
   const idx = current.indexOf(patch.before);
-  if (idx < 0) return null;
-  return current.slice(0, idx) + patch.after + current.slice(idx + patch.before.length);
+  if (idx < 0) return false;
+  files[path] = current.slice(0, idx) + patch.after + current.slice(idx + patch.before.length);
+  return true;
 }
 
 /**
@@ -95,10 +115,8 @@ export function applyPatches(
 
   for (let i = 0; i < Math.min(count, patches.length); i++) {
     const p = patches[i];
-    const next = applyPatch(files[p.file_path] ?? "", p);
-    if (next === null) failedSeqs.push(p.seq);
-    else files[p.file_path] = next;
-    lastTouchedFile = p.file_path;
+    if (!applyPatch(files, p)) failedSeqs.push(p.seq);
+    lastTouchedFile = p.file_path in files ? p.file_path : null;
   }
 
   return { files, lastTouchedFile, failedSeqs };

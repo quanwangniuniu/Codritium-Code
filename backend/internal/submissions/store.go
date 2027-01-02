@@ -47,11 +47,12 @@ func (s Store) CountSince(ctx context.Context, userID uuid.UUID, since time.Time
 
 // Draft is a submission about to be graded.
 type Draft struct {
-	UserID    uuid.UUID
-	ProblemID uuid.UUID
-	Variant   string
-	Code      map[string]string
-	SessionID *uuid.UUID
+	UserID                uuid.UUID
+	ProblemID             uuid.UUID
+	Variant               string
+	Code                  map[string]string
+	SessionID             *uuid.UUID
+	UndoHistoryIncomplete bool
 }
 
 // Save stores a new submission or updates an existing one for grading. When
@@ -64,7 +65,7 @@ func (s Store) Save(ctx context.Context, d Draft, existingID *uuid.UUID) (uuid.U
 	var id uuid.UUID
 	err = pgx.BeginFunc(ctx, s.Pool, func(tx pgx.Tx) error {
 		if d.SessionID != nil {
-			if err := sessions.ClaimSubmission(ctx, tx, *d.SessionID, d.UserID); err != nil {
+			if err := sessions.ClaimSubmission(ctx, tx, *d.SessionID, d.UserID, d.UndoHistoryIncomplete); err != nil {
 				return err
 			}
 		}

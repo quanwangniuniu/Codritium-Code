@@ -15,8 +15,10 @@ import {
 import { hasErrorCode, isApiError } from "@/shared/api/errors";
 import { t } from "@/shared/i18n";
 import { toast } from "@/shared/lib/toast";
+import type { FlushReverts } from "./useRevertEvents";
 
 interface SubmitOptions {
+  flushReverts: FlushReverts;
   problem: ProblemDetail | null;
   slug: string;
   handle: string | null;
@@ -31,6 +33,7 @@ interface SubmitOptions {
 // Submits the workspace for grading and exposes its in-flight state so the
 // UI can prevent duplicate or incomplete submissions.
 export function useSubmitSolution({
+  flushReverts,
   problem,
   slug,
   handle,
@@ -48,14 +51,17 @@ export function useSubmitSolution({
     setSubmitting(true);
 
     try {
+      const baseHashes = sessionId ? getBaseHashes(sessionId) : undefined;
+      const { undoHistoryIncomplete } = await flushReverts();
       const data = await workspaceApi.createSubmission({
         problemSlug: slug,
         variant: problem.variant,
         codeFiles: fileContents,
+        undoHistoryIncomplete,
         sessionId,
         // The backend checks these and locks the session's files in one
         // step, so an AI edit approved meanwhile cannot be dropped.
-        baseHashes: sessionId ? getBaseHashes(sessionId) : undefined,
+        baseHashes,
       });
 
       if (handle) deleteSession(handle, slug);
@@ -93,6 +99,7 @@ export function useSubmitSolution({
     sessionId,
     handle,
     getBaseHashes,
+    flushReverts,
     onConflict,
     onMissingFiles,
   ]);

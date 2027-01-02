@@ -19,6 +19,7 @@ import { RightPanel } from "@/features/workspace/components/RightPanel";
 import { SideBar } from "@/features/workspace/components/SideBar";
 import { StatusBar } from "@/features/workspace/components/StatusBar";
 import { useEditorPanes } from "@/features/workspace/hooks/useEditorPanes";
+import { useRevertEvents } from "@/features/workspace/hooks/useRevertEvents";
 import { useElapsedSeconds } from "@/features/workspace/hooks/useElapsedSeconds";
 import { usePendingPatches } from "@/features/workspace/hooks/usePendingPatches";
 import { useProblemSession } from "@/features/workspace/hooks/useProblemSession";
@@ -88,12 +89,14 @@ export function WorkspacePage() {
     [selectFile],
   );
 
-  const tests = useRunTests(sessionId, fileContents);
+  const flushReverts = useRevertEvents(sessionId, readSession, setSession);
+  const tests = useRunTests(sessionId, fileContents, flushReverts);
   const testFile = problem?.suggested_test_file;
   const sync = useWorkspaceSync(session, setSession);
   const { openConflict } = sync;
 
   const chat = useSessionEvents({
+    flushReverts,
     onTestExecuted: tests.receive,
     sessionId,
     fileContents,
@@ -148,12 +151,16 @@ export function WorkspacePage() {
         pendingPatches.find((p) => p.toolUseId === toolUseId)?.newContent,
       reset: resetPendingContent,
       editorContent: (path) => editorFiles?.[path],
-      approving,
+      approving: async (toolUseId) => {
+        approving(toolUseId);
+        await flushReverts();
+      },
     }),
-    [pendingPatches, resetPendingContent, editorFiles, approving],
+    [pendingPatches, resetPendingContent, editorFiles, approving, flushReverts],
   );
 
   const { submit, submitting } = useSubmitSolution({
+    flushReverts,
     problem,
     slug,
     handle,

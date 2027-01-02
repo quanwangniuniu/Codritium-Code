@@ -7,6 +7,7 @@ import type { ProblemSession } from "./session-store";
 import type { StreamEnvelope } from "../types";
 import {
   applyToolResult,
+  acknowledgeRevert,
   cancelOpenPatches,
   editedSinceApproval,
   markPatchResolved,
@@ -38,6 +39,8 @@ export function openSession(
   return {
     ...session,
     eventCursor: { sessionId, seq },
+    appliedEdits: undefined,
+    undoHistoryIncomplete: undefined,
     messages: cancelOpenPatches(
       session.messages,
       (pending) => pending.sessionId !== sessionId,
@@ -117,6 +120,8 @@ function applyEvent(session: ProblemSession, env: StreamEnvelope): ProblemSessio
         ? recordServerHash(next, env.session_id, result.path, result.afterHash)
         : next;
     }
+    case "candidate_reverted_edit":
+      return acknowledgeRevert(session, String(env.payload.original_tool_use_id ?? ""));
     case "candidate_approved":
       return {
         ...session,

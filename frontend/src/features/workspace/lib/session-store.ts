@@ -51,9 +51,24 @@ export interface ProblemSession {
   // or a refresh the stream goes on from exactly here: no event is skipped
   // and none is applied twice.
   eventCursor?: EventCursor;
+  // The AI edits the editor took over, oldest first: what the user can undo.
+  appliedEdits?: AppliedEdit[];
+  // Sticky for this session. A retry cannot put an undo back before a
+  // test or AI action which has already been recorded.
+  undoHistoryIncomplete?: boolean;
   // The user's changes to AI edits that are still open, by tool_use_id: the
   // modified side of the diff (COD-118).
   drafts?: Record<string, string>;
+}
+
+// An AI edit in the editor: a whole file before and after it.
+export interface AppliedEdit {
+  id: string; // its tool_use_id
+  path: string;
+  before: string;
+  after: string;
+  // Position among pending undos across all files. Absent for an active edit.
+  undoOrder?: number;
 }
 
 export interface EventCursor {

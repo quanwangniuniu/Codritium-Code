@@ -1,5 +1,6 @@
 import { notFound, redirect } from "next/navigation";
-import { getSessionReply } from "@/features/reply/server";
+import { getSessionReply, type SessionReplyResponse } from "@/features/reply/server";
+import { unrecordedFiles } from "@/features/reply/lib/session-replay";
 import { getSubmission } from "@/features/submissions/server";
 import { currentUser } from "@/features/auth/server";
 import { ReplyClient } from "@/features/reply/components/ReplyClient";
@@ -36,14 +37,6 @@ export async function MyRunReplyPage({ params }: ReplyPageProps) {
     starterFiles: run.starter_files,
     explanationMd: "",
   };
-  const notice =
-    run && !run.starter_recorded
-      ? t(
-          Object.keys(run.starter_files).length > 0
-            ? "reply_starter_not_recorded"
-            : "reply_starter_unavailable",
-        )
-      : undefined;
   const empty = t(run ? "reply_empty_mine" : "reply_no_linked_run");
 
   return (
@@ -58,7 +51,7 @@ export async function MyRunReplyPage({ params }: ReplyPageProps) {
         backHref={`/submissions/${id}`}
         backLabel={t("reply_back_link")}
         data={data}
-        notice={notice}
+        notice={run ? noticeFor(run, submission.submitted_files) : undefined}
         emptyReplay={empty}
         emptyAnswer={empty}
         secondaryHref={`/problems/${slug}/reply`}
@@ -68,4 +61,24 @@ export async function MyRunReplyPage({ params }: ReplyPageProps) {
       <CommentsPanel problemSlug={slug} currentUserId={user.id} />
     </div>
   );
+}
+
+// What the replay cannot show exactly, if anything.
+function noticeFor(
+  run: SessionReplyResponse,
+  submitted: Record<string, string>,
+): string | undefined {
+  const notices = [];
+  if (run.undo_history_incomplete) notices.push(t("reply_undo_incomplete"));
+  if (!run.starter_recorded) {
+    notices.push(t(
+      Object.keys(run.starter_files).length > 0
+        ? "reply_starter_not_recorded"
+        : "reply_starter_unavailable",
+    ));
+  } else {
+    const files = unrecordedFiles(run.envelopes, run.starter_files, submitted);
+    if (files.length) notices.push(t("reply_submission_differs", { params: { files: files.join(", ") } }));
+  }
+  return notices.join(" ") || undefined;
 }
