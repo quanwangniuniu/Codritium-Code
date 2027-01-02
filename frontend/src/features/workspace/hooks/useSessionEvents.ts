@@ -45,8 +45,11 @@ import {
 } from "@/features/workspace/lib/workspace-sync";
 import type { SetSessionFn } from "./useProblemSession";
 import { useSessionStream } from "./useSessionStream";
+import type { FlushReverts } from "./useRevertEvents";
 
 interface SessionEventsOptions {
+  // Records undos, so the replay has them before what the AI does next.
+  flushReverts: FlushReverts;
   sessionId: string | null;
   fileContents: Record<string, string>;
   setSession: SetSessionFn;
@@ -67,6 +70,7 @@ interface SessionEventsOptions {
 // the saved session is in lib/session-events; here is what it means for this
 // page: the running turn, toasts.
 export function useSessionEvents({
+  flushReverts,
   sessionId,
   fileContents,
   setSession,
@@ -231,7 +235,7 @@ export function useSessionEvents({
     }),
     [sessionId, readSession, onReady, onEnvelope, onReplyText],
   );
-  useSessionStream(sessionId, streamOpts);
+  const { lost: connectionLost } = useSessionStream(sessionId, streamOpts);
 
   const send = async (text: string): Promise<SendOutcome> => {
     if (!sessionId) {
@@ -259,11 +263,13 @@ export function useSessionEvents({
     show(tracker);
     newerPaths.current.clear();
     try {
+      const baseHashes = getBaseHashes(sessionId);
+      await flushReverts();
       const res = await workspaceApi.chat(
         sessionId,
         text,
         fileContents,
-        getBaseHashes(sessionId),
+        baseHashes,
       );
       const missing = res.missing_files ?? [];
       const newer = new Set(newerPaths.current);
@@ -338,5 +344,5 @@ export function useSessionEvents({
     }
   };
 
-  return { ...turn, send, stop };
+  return { ...turn, connectionLost, send, stop };
 }

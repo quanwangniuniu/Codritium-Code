@@ -38,7 +38,7 @@ export async function SubmissionPage({ params }: SubmissionPageProps) {
   const problem = await getProblem(submission.problem_id);
   if (!problem) notFound();
 
-  const iterations = await listUserProblemSubmissions(user.id, problem.id);
+  const iterations = await listUserProblemSubmissions(problem.id);
   const currentIdx = iterations.findIndex((s) => s.id === submission.id);
 
   const score = submission.score;

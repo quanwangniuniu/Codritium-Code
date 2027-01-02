@@ -29,7 +29,7 @@ interface BackendSubmission {
   final_score: number | null;
   submitted_at: string;
   graded_at: string | null;
-  session_id?: string;
+  session_id: string | null;
 }
 
 interface BackendAntiPatternFlag {
@@ -128,7 +128,7 @@ function adaptSubmission(s: BackendSubmission): Submission {
     anti_patterns: adaptAntiPatterns(s.scores),
     test_pass_rate: passRate,
     test_results: {},
-    session_id: s.session_id,
+    session_id: s.session_id ?? undefined,
   };
 }
 
@@ -188,16 +188,13 @@ function adaptListItem(s: BackendSubmissionListItem): Submission {
   };
 }
 
-export async function listUserSubmissions(_userId: string): Promise<Submission[]> {
+export async function listUserSubmissions(): Promise<Submission[]> {
   const out = (await apiJSON<BackendSubmissionListItem[]>("/api/me/submissions")) ?? [];
   return out.map(adaptListItem);
 }
 
-export async function listUserProblemSubmissions(
-  _userId: string,
-  problemId: string,
-): Promise<Submission[]> {
+export async function listUserProblemSubmissions(problemId: string): Promise<Submission[]> {
   // Backend has no per-problem filter; client-side filter on the full list.
-  const all = await listUserSubmissions("");
+  const all = await listUserSubmissions();
   return all.filter((s) => s.problem_id === problemId);
 }

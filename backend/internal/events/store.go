@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"codritium/backend/internal/platform/wake"
@@ -113,6 +115,25 @@ func (s *Store) Append(ctx context.Context, sessionID uuid.UUID, ev Event) (Enve
 		defer func() { <-ss.appending }()
 	case <-ctx.Done():
 		return Envelope{}, ctx.Err()
+	}
+	// A refresh can retry a manual undo after the insert but before the
+	// browser saw the 204 or stream event. Check under the same session
+	// lock as the insert so even concurrent retries share one event.
+	if undo, ok := payload.(CandidateRevertedEdit); ok && undo.RestoredContent != nil {
+		var existing Envelope
+		var at time.Time
+		err := s.pool.QueryRow(ctx, `
+			SELECT seq, emitted_at FROM session_events
+			WHERE session_id=$1 AND kind='candidate_reverted_edit' AND payload=$2::jsonb
+			LIMIT 1`, sessionID, string(payloadJSON)).Scan(&existing.Seq, &at)
+		if err == nil {
+			existing.SessionID, existing.Kind, existing.Payload = sessionID, ev.Kind(), payload
+			existing.EmittedAt = at.UTC().Format(time.RFC3339Nano)
+			return existing, nil
+		}
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return Envelope{}, fmt.Errorf("find recorded undo: %w", err)
+		}
 	}
 	seq, err := s.next(ctx, sessionID, ss)
 	if err != nil {

@@ -4,13 +4,15 @@
 // event or applying one twice.
 
 import type { ProblemSession } from "./session-store";
-import type { StreamEnvelope } from "../types";
+import type { OpenTab, StreamEnvelope } from "../types";
 import {
   applyToolResult,
+  acknowledgeRevert,
   cancelOpenPatches,
   editedSinceApproval,
   markPatchResolved,
   openProposals,
+  panesOf,
   parseToolResult,
   patchFromProposal,
 } from "./workspace-state";
@@ -26,6 +28,65 @@ export function lastAppliedSeq(
   return cursor?.sessionId === sessionId ? cursor.seq : undefined;
 }
 
+// Fills the editor with the code a problem starts from.
+export function seedFiles(
+  session: ProblemSession,
+  files: Record<string, string>,
+): ProblemSession {
+  const firstFile = Object.keys(files)[0];
+  const openTabs: OpenTab[] = [
+    { name: "README.md", dirty: false },
+    ...(firstFile ? [{ name: firstFile, dirty: false }] : []),
+  ];
+  const activeTab = "README.md";
+  return {
+    ...session,
+    fileContents: files,
+    originalContents: files,
+    openTabs,
+    activeTab,
+    editorPanes: [{ id: "main", tabs: openTabs, activeTab }],
+  };
+}
+
+function sameFiles(a: Record<string, string>, b: Record<string, string>): boolean {
+  const paths = Object.keys(a);
+  return paths.length === Object.keys(b).length && paths.every((p) => a[p] === b[p]);
+}
+
+// The AI, the replay and the grader all go by the code a session began with.
+// The editor may hold other code: the problem's current version, shown while
+// the session was loading, or an older one from a session that has expired. So
+// an editor new to the session takes the session's code for every file its user
+// has not changed. Changed files and files of their own stay as they are.
+export function adoptStartingCode(
+  session: ProblemSession,
+  sessionId: string,
+  starter: Record<string, string>,
+): ProblemSession {
+  const next = { ...session, originalContents: starter };
+  if (lastAppliedSeq(session, sessionId) !== undefined) return next;
+  const changed = Object.entries(session.fileContents).filter(
+    ([path, content]) => content !== session.originalContents[path],
+  );
+  const files = { ...starter, ...Object.fromEntries(changed) };
+  if (sameFiles(files, session.fileContents)) return next;
+  const editorPanes = panesOf(session).map((pane) => {
+    const tabs = pane.tabs
+      .filter(({ name }) => name === "README.md" || name in files)
+      .map(({ name }) => ({ name, dirty: files[name] !== starter[name] }));
+    const open = tabs.some(({ name }) => name === pane.activeTab);
+    return { ...pane, tabs, activeTab: open ? pane.activeTab : tabs[0]?.name ?? null };
+  });
+  return {
+    ...next,
+    fileContents: files,
+    editorPanes,
+    openTabs: editorPanes[0].tabs,
+    activeTab: editorPanes[0].activeTab,
+  };
+}
+
 // A backend session was opened whose newest event is `seq`. A state that has
 // followed the session before goes on from where it is; a new one starts here.
 // What an older session still had open went with that session.
@@ -38,6 +99,8 @@ export function openSession(
   return {
     ...session,
     eventCursor: { sessionId, seq },
+    appliedEdits: undefined,
+    undoHistoryIncomplete: undefined,
     messages: cancelOpenPatches(
       session.messages,
       (pending) => pending.sessionId !== sessionId,
@@ -117,6 +180,8 @@ function applyEvent(session: ProblemSession, env: StreamEnvelope): ProblemSessio
         ? recordServerHash(next, env.session_id, result.path, result.afterHash)
         : next;
     }
+    case "candidate_reverted_edit":
+      return acknowledgeRevert(session, String(env.payload.original_tool_use_id ?? ""));
     case "candidate_approved":
       return {
         ...session,

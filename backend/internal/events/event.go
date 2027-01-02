@@ -8,6 +8,9 @@
 // JSON-marshalled into session_events.payload (JSONB) without any framing
 // container. Adding a new kind requires updating both the design spec and the
 // grader contracts; do not invent kinds at the call site.
+//
+// The frontend's types are generated from these structs. After changing one:
+// cd backend && go run ./cmd/gen-event-types
 package events
 
 import (
@@ -292,8 +295,11 @@ type CandidateRevertedEdit struct {
 	OriginalToolUseID string   `json:"original_tool_use_id"`
 	RevertMethod      string   `json:"revert_method"` // undo | git_revert | overwrite | manual_undo
 	FilesAffected     []string `json:"files_affected,omitempty"`
-	NextActionKind    string   `json:"next_action_kind,omitempty"` // new_prompt | manual_edit | reject_new_proposal | exit_plan_mode
-	NextActionRef     string   `json:"next_action_ref,omitempty"`
+	// A single-file manual undo can restore text the user typed before
+	// approval and that no earlier event contains. Empty is a valid file.
+	RestoredContent *string `json:"restored_content,omitempty"`
+	NextActionKind  string  `json:"next_action_kind,omitempty"` // new_prompt | manual_edit | reject_new_proposal | exit_plan_mode
+	NextActionRef   string  `json:"next_action_ref,omitempty"`
 }
 
 func (CandidateRevertedEdit) Kind() string   { return "candidate_reverted_edit" }

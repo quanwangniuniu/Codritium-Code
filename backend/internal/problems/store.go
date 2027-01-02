@@ -37,7 +37,7 @@ func (s Store) List(ctx context.Context, status string) ([]Brief, error) {
 }
 
 // Get loads one problem with its starter files (problem_files) and tests
-// (problem_tests), or ErrNotFound.
+// (problem_tests), or ErrNotFound. Without either of those it is ErrIncomplete.
 func (s Store) Get(ctx context.Context, slug string) (*Problem, error) {
 	p := &Problem{Slug: slug}
 	err := s.Pool.QueryRow(ctx, `
@@ -84,7 +84,7 @@ func (s Store) loadStarterFiles(ctx context.Context, p *Problem) error {
 		return err
 	}
 	if len(sf) == 0 {
-		return fmt.Errorf("problem %s has no starter files", p.Slug)
+		return fmt.Errorf("%w: problem %s has no starter files", ErrIncomplete, p.Slug)
 	}
 	p.Starter = sf
 	return nil
@@ -121,7 +121,7 @@ func (s Store) loadTests(ctx context.Context, p *Problem) error {
 		return err
 	}
 	if p.HiddenTestFile == "" {
-		return fmt.Errorf("problem %s has no hidden test", p.Slug)
+		return fmt.Errorf("%w: problem %s has no hidden test", ErrIncomplete, p.Slug)
 	}
 	return nil
 }

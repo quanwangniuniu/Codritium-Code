@@ -6,6 +6,9 @@ const BACKEND_PORT = 8081;
 export interface StreamLine {
   // Breaks the event stream; every attempt to reconnect fails.
   cut: () => void;
+  // The open connections go dead without an error: nothing arrives any more.
+  // The next attempt gets through.
+  freeze: () => void;
   // Lets the next attempt through.
   restore: () => void;
   // The same, but keeps back what the backend sends. Resolves once the backend
@@ -18,6 +21,7 @@ export interface StreamLine {
 // Call it before opening the workspace.
 export async function streamLine(page: Page): Promise<StreamLine> {
   const sockets = new Set<net.Socket>();
+  let freezeOpen: (() => void)[] = [];
   let up = true;
   let onHeld: ((deliver: () => void) => void) | null = null;
   const relay = net.createServer((browser) => {
@@ -35,6 +39,10 @@ export async function streamLine(page: Page): Promise<StreamLine> {
       });
     }
     browser.pipe(backend);
+    freezeOpen.push(() => {
+      backend.unpipe(browser);
+      backend.resume(); // what the backend still sends is lost
+    });
     const hold = onHeld;
     onHeld = null;
     if (hold) {
@@ -61,6 +69,10 @@ export async function streamLine(page: Page): Promise<StreamLine> {
   });
   return {
     cut,
+    freeze: () => {
+      freezeOpen.forEach((freeze) => freeze());
+      freezeOpen = [];
+    },
     restore: () => void (up = true),
     restoreHeld: () =>
       new Promise((resolve) => {

@@ -96,6 +96,19 @@ func TestSampleGate(t *testing.T) {
 			t.Fatal(count, err)
 		}
 	})
+
+	t.Run("standalone submission cannot start a restricted session", func(t *testing.T) {
+		if _, err := pool.Exec(t.Context(), `UPDATE problems SET status = 'disabled' WHERE slug = $1`, sample.Slug); err != nil {
+			t.Fatal(err)
+		}
+		user := testutil.NewUser(t, pool, "user")
+		h := submissionRoutes(pool, &gradingQueue{}, &grader.SandboxOutput{})
+		body := fmt.Sprintf(`{"problem_slug":%q,"code_files":{"app.py":"pass"}}`, sample.Slug)
+		testutil.WantStatus(t, testutil.Call(t, h, http.MethodPost, "/api/submissions", nil, user, body), http.StatusNotFound)
+		if attempts, err := (sessions.Store{Pool: pool}).Attempted(t.Context(), user.ID); err != nil || len(attempts) > 0 {
+			t.Fatalf("sessions created: %v, err %v", attempts, err)
+		}
+	})
 }
 
 func submissionRoutes(pool *pgxpool.Pool, q *gradingQueue, out *grader.SandboxOutput) http.Handler {

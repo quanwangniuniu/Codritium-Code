@@ -68,8 +68,8 @@ export interface PatchDrafts {
   // The editor's current copy of a file, for the before_hash check.
   editorContent: (path: string) => string | undefined;
   // Call before sending an approval: remembers the editor's copy the user
-  // approved it over.
-  approving: (toolUseId: string) => void;
+  // approved it over. The approval may go out once this is done.
+  approving: (toolUseId: string) => Promise<void>;
 }
 
 // Backend tool execution result. For a successful FileEdit it carries the

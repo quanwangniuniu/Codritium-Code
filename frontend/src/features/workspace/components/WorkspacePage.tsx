@@ -2,6 +2,7 @@
 
 import { useCallback, useMemo, useState } from "react";
 import { useParams, useSearchParams } from "next/navigation";
+import { WifiOff } from "lucide-react";
 import { useRequireAuth } from "@/features/auth/hooks/useRequireAuth";
 import {
   ActivityBar,
@@ -19,6 +20,7 @@ import { RightPanel } from "@/features/workspace/components/RightPanel";
 import { SideBar } from "@/features/workspace/components/SideBar";
 import { StatusBar } from "@/features/workspace/components/StatusBar";
 import { useEditorPanes } from "@/features/workspace/hooks/useEditorPanes";
+import { useRevertEvents } from "@/features/workspace/hooks/useRevertEvents";
 import { useElapsedSeconds } from "@/features/workspace/hooks/useElapsedSeconds";
 import { usePendingPatches } from "@/features/workspace/hooks/usePendingPatches";
 import { useProblemSession } from "@/features/workspace/hooks/useProblemSession";
@@ -34,11 +36,14 @@ import {
 import type { PatchDrafts, PendingPatch } from "@/features/workspace/types";
 import { languageForFile } from "@/shared/editor/language";
 import { formatDuration } from "@/shared/format";
+import { t } from "@/shared/i18n";
+import { useLocale } from "@/shared/i18n/client";
 import { Splitter } from "@/shared/ui/Splitter";
 
 // The problem workspace: file tree + pending patches | split editor |
 // agent chat / tutor. State lives in the hooks; this component is layout.
 export function WorkspacePage() {
+  useLocale();
   const params = useParams<{ id: string }>();
   const search = useSearchParams();
   const slug = params.id;
@@ -47,7 +52,7 @@ export function WorkspacePage() {
   const me = useRequireAuth();
   const handle = me?.handle ?? null;
   const { session, setSession, readSession } = useProblemSession(handle, slug);
-  const { problem, sessionId, maxQueued } = useWorkspaceBootstrap(
+  const { problem, sessionId, maxQueued, loadError, retry } = useWorkspaceBootstrap(
     handle,
     slug,
     forceFresh,
@@ -85,12 +90,14 @@ export function WorkspacePage() {
     [selectFile],
   );
 
-  const tests = useRunTests(sessionId, fileContents);
+  const flushReverts = useRevertEvents(sessionId, readSession, setSession);
+  const tests = useRunTests(sessionId, fileContents, flushReverts);
   const testFile = problem?.suggested_test_file;
   const sync = useWorkspaceSync(session, setSession);
   const { openConflict } = sync;
 
   const chat = useSessionEvents({
+    flushReverts,
     onTestExecuted: tests.receive,
     sessionId,
     fileContents,
@@ -145,12 +152,16 @@ export function WorkspacePage() {
         pendingPatches.find((p) => p.toolUseId === toolUseId)?.newContent,
       reset: resetPendingContent,
       editorContent: (path) => editorFiles?.[path],
-      approving,
+      approving: async (toolUseId) => {
+        approving(toolUseId);
+        await flushReverts();
+      },
     }),
-    [pendingPatches, resetPendingContent, editorFiles, approving],
+    [pendingPatches, resetPendingContent, editorFiles, approving, flushReverts],
   );
 
   const { submit, submitting } = useSubmitSolution({
+    flushReverts,
     problem,
     slug,
     handle,
@@ -192,8 +203,23 @@ export function WorkspacePage() {
         onSubmit={submit}
         problemTitle={problem?.title ?? slug}
         submitting={submitting}
-        submitDisabled={submitDisabled || tests.running}
+        submitDisabled={!problem || !sessionId || submitDisabled || tests.running}
       />
+      {loadError && (
+        <div role="alert" className="flex shrink-0 items-center justify-center gap-3 border-b border-ide-warn/40 bg-ide-side px-3 py-2 text-xs text-ide-text">
+          <span>{t(loadError)}</span>
+          <button type="button" onClick={retry} className="shrink-0 font-semibold text-ide-warn underline">
+            {t("workspace_retry")}
+          </button>
+        </div>
+      )}
+      {/* Submit stays possible: the backend compares the files itself. */}
+      {chat.connectionLost && (
+        <div role="alert" className="flex shrink-0 items-center justify-center gap-2 border-b border-ide-warn/40 bg-ide-side px-3 py-2 text-xs text-ide-text">
+          <WifiOff size={14} className="shrink-0 text-ide-warn" />
+          {t("workspace_connection_lost")}
+        </div>
+      )}
       <div className="flex min-h-0 flex-1">
         <ActivityBar active={activity} onChange={setActivity} />
         <div className="flex min-w-0 shrink-0" style={{ width: sideWidth }}>

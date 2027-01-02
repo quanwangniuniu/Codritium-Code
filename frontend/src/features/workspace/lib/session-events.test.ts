@@ -2,16 +2,20 @@ import { describe, expect, it } from "vitest";
 import type { PatchMessage, StreamEnvelope } from "../types";
 import type { ProblemSession } from "./session-store";
 import {
+  adoptStartingCode,
   applyEnvelope,
   closeLostTurns,
   isApplied,
   lastAppliedSeq,
   openSession,
+  seedFiles,
   turnsWithOpenProposals,
 } from "./session-events";
 import {
   applyFileChange,
+  applyManualChange,
   openProposals,
+  pendingReverts,
   rememberEditorCopy,
   withDraft,
 } from "./workspace-state";
@@ -83,6 +87,97 @@ describe("where the state is in a session's events", () => {
     expect(lastAppliedSeq(s, SID)).toBeUndefined();
     expect(isApplied(s, proposed(1))).toBe(false);
     expect(lastAppliedSeq(openSession(s, SID, 2), SID)).toBe(2);
+  });
+});
+
+describe("recording manual undo", () => {
+  const changed = () => all(session(), proposed(1), approved(2), result(3));
+  // The second AI edit of a.py: "AI" becomes "second".
+  const twice = () => all(changed(), proposed(4, { tool_use_id: "tu-2" }),
+    result(5, { tool_use_id: "tu-2", after_content: "second" }));
+  const undone = (s: ProblemSession) => pendingReverts(s).map((e) => e.original_tool_use_id);
+
+  it("orders undos across files by user action, including redo and refresh", () => {
+    const start = session({ fileContents: { "a.py": "old", "b.py": "before" } });
+    const both = all(start, proposed(1), result(2),
+      proposed(3, { path: "b.py", tool_use_id: "tu-2" }),
+      result(4, { path: "b.py", tool_use_id: "tu-2", after_content: "new" }));
+    const a = applyManualChange(both, "a.py", "old");
+    const ab = applyManualChange(a, "b.py", "before");
+    expect(undone(JSON.parse(JSON.stringify(ab)))).toEqual(["tu-1", "tu-2"]);
+    const redoA = applyManualChange(ab, "a.py", "AI");
+    expect(undone(redoA)).toEqual(["tu-2"]);
+    const ba = applyManualChange(redoA, "a.py", "old");
+    expect(undone(ba)).toEqual(["tu-2", "tu-1"]);
+    expect(undone(all(ba, event(5, "candidate_reverted_edit", { original_tool_use_id: "tu-2" }))))
+      .toEqual(["tu-1"]);
+  });
+
+  it("recognizes only the exact original of the same file, once, across refresh", () => {
+    const partial = applyManualChange(changed(), "a.py", "ol");
+    const other = applyManualChange(partial, "b.py", "old");
+    expect(pendingReverts(other)).toEqual([]);
+    const restored = applyManualChange(JSON.parse(JSON.stringify(other)), "a.py", "old");
+    expect(pendingReverts(restored)).toEqual([{
+      original_tool_use_id: "tu-1", files_affected: ["a.py"], revert_method: "manual_undo", restored_content: "old",
+    }]);
+    const again = applyManualChange(applyManualChange(restored, "a.py", "o"), "a.py", "old");
+    expect(undone(again)).toEqual(["tu-1"]);
+    const saved = all(again, event(4, "candidate_reverted_edit", { original_tool_use_id: "tu-1" }));
+    expect(undone(saved)).toEqual([]);
+    expect(saved.fileContents["a.py"]).toBe("old");
+    expect(undone(openSession(restored, "other", 0))).toEqual([]);
+    expect(undone(applyManualChange(openSession(changed(), "other", 0), "a.py", "old"))).toEqual([]);
+  });
+
+  it("stays recorded when the user goes on writing their own version", () => {
+    const own = applyManualChange(applyManualChange(changed(), "a.py", "old"), "a.py", "old, mine");
+    expect(pendingReverts(own)[0]).toMatchObject({ original_tool_use_id: "tu-1", restored_content: "old" });
+  });
+
+  it("is dropped when the edit is put back, and can be made again", () => {
+    const back = applyManualChange(applyManualChange(changed(), "a.py", "old"), "a.py", "AI");
+    expect(undone(back)).toEqual([]);
+    expect(undone(applyManualChange(back, "a.py", "old"))).toEqual(["tu-1"]);
+
+    const both = applyManualChange(applyManualChange(twice(), "a.py", "AI"), "a.py", "old");
+    expect(undone(both)).toEqual(["tu-2", "tu-1"]);
+    expect(undone(applyManualChange(both, "a.py", "AI"))).toEqual(["tu-2"]);
+    expect(undone(applyManualChange(both, "a.py", "second"))).toEqual([]);
+  });
+
+  it("is dropped when the AI writes the file again before it was recorded", () => {
+    const unsaved = applyManualChange(changed(), "a.py", "old");
+    const next = all(unsaved, proposed(4, { tool_use_id: "tu-2" }),
+      result(5, { tool_use_id: "tu-2", after_content: "second" }));
+    expect(undone(next)).toEqual([]);
+    expect(next.undoHistoryIncomplete).toBe(true);
+    expect(openSession(next, SID, 5).undoHistoryIncomplete).toBe(true);
+    expect(openSession(next, "other", 0).undoHistoryIncomplete).toBeUndefined();
+    expect(undone(applyManualChange(next, "a.py", "old"))).toEqual(["tu-2"]);
+  });
+
+  it("uses the actual pre-approval editor copy, including an empty file", () => {
+    const edited = type(all(session(), proposed(1)), "");
+    const applied = all(rememberEditorCopy(edited, "tu-1"), approved(2), result(3));
+    expect(undone(applyManualChange(applied, "a.py", "old"))).toEqual([]);
+    expect(pendingReverts(applyManualChange(applied, "a.py", ""))[0].restored_content).toBe("");
+  });
+
+  it("only undoes the most recent edit on a file", () => {
+    expect(undone(applyManualChange(twice(), "a.py", "old"))).toEqual([]);
+  });
+
+  it("ignores failed, skipped and no-op edits, automatic sync and clearing a new file", () => {
+    const late = all(type(all(session(), proposed(1), approved(2)), "mine"), result(3));
+    const failed = all(session(), proposed(1), result(2, { is_error: true }));
+    const same = all(session(), proposed(1), result(2, { after_content: "old" }));
+    for (const state of [late, failed, same]) {
+      expect(undone(applyManualChange(type(state, "other"), "a.py", "old"))).toEqual([]);
+    }
+    expect(undone(type(changed(), "old"))).toEqual([]);
+    const created = all(session({ fileContents: {} }), proposed(1), result(2));
+    expect(undone(applyManualChange(created, "a.py", ""))).toEqual([]);
   });
 });
 
@@ -246,5 +341,56 @@ describe("open proposals", () => {
     const next = openSession(s, "s2", 0);
     expect(outcomes(next)).toEqual(["cancelled"]);
     expect(open(openSession(s, SID, 9))).toEqual(["tu-1"]);
+  });
+});
+
+describe("adoptStartingCode", () => {
+  // What the editor got first, and what the session began with.
+  const shown = { "a.py": "a1", "b.py": "b1", "gone.py": "g1" };
+  const starter = { "a.py": "a2", "b.py": "b2", "added.py": "c2" };
+  const seeded = () =>
+    seedFiles(session({ serverHashes: undefined, eventCursor: undefined }), shown);
+
+  it("gives an untouched editor the code the session began with", () => {
+    const next = adoptStartingCode(seeded(), SID, starter);
+    expect(next.fileContents).toEqual(starter);
+    expect(next.originalContents).toEqual(starter);
+  });
+
+  it("keeps what the user changed or added, and only that", () => {
+    const typed = applyManualChange(seeded(), "a.py", "mine");
+    const next = adoptStartingCode(applyManualChange(typed, "new.py", ""), SID, starter);
+    expect(next.fileContents).toEqual({
+      "a.py": "mine", "b.py": "b2", "added.py": "c2", "new.py": "",
+    });
+  });
+
+  it("closes the tabs of files that are gone and marks the changed ones", () => {
+    const tab = (name: string) => ({ name, dirty: false });
+    const tabs = ["README.md", "a.py", "gone.py"].map(tab);
+    const typed = applyManualChange(
+      { ...seeded(), editorPanes: [{ id: "main", tabs, activeTab: "gone.py" }, { id: "two", tabs, activeTab: "a.py" }] },
+      "a.py",
+      "mine",
+    );
+    const next = adoptStartingCode(typed, SID, starter);
+    const left = [tab("README.md"), { name: "a.py", dirty: true }];
+    expect(next.editorPanes).toEqual([
+      { id: "main", tabs: left, activeTab: "README.md" },
+      { id: "two", tabs: left, activeTab: "a.py" },
+    ]);
+    expect([next.openTabs, next.activeTab]).toEqual([left, "README.md"]);
+  });
+
+  it("leaves the files alone when they are right already", () => {
+    const before = applyManualChange(seeded(), "a.py", "mine");
+    expect(adoptStartingCode(before, SID, { ...shown }).fileContents).toBe(before.fileContents);
+  });
+
+  it("never replaces the files of a session the editor already follows", () => {
+    const followed = openSession(seeded(), SID, 3);
+    const next = adoptStartingCode(followed, SID, starter);
+    expect(next.fileContents).toBe(followed.fileContents);
+    expect(next.originalContents).toEqual(starter);
   });
 });

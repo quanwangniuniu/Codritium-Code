@@ -31,6 +31,35 @@ async function expectNextMessageWorks(page: Page) {
   await expect(page.getByText("Okay.")).toBeVisible();
 }
 
+const connectionLost = (page: Page) => page.getByRole("alert").filter({ hasText: "Connection lost" });
+
+test("the page says so while the stream is down, and Submit stays possible", async ({ page }) => {
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  await expect(button(page, "Submit")).toBeEnabled();
+  await expect(connectionLost(page)).toHaveCount(0);
+  line.cut();
+  await expect(connectionLost(page)).toBeVisible();
+  await expect(button(page, "Submit")).toBeEnabled();
+  line.restore();
+  await expect(connectionLost(page)).toHaveCount(0);
+  await expectNextMessageWorks(page);
+});
+
+test("a connection that died without an error is replaced", async ({ page }) => {
+  await page.clock.install();
+  const line = await streamLine(page);
+  await openWorkspace(page);
+  line.freeze();
+  expect((await send(page, "hello")).status()).toBe(202);
+  await page.waitForTimeout(1_000); // the AI is done by now
+  await expect(page.getByText("Okay.")).toHaveCount(0);
+
+  await page.clock.fastForward(60_000);
+  await expect(page.getByText("Okay.")).toHaveCount(1);
+  await expect(page.getByPlaceholder("Ask AI…", { exact: true })).toBeVisible();
+});
+
 test("a turn that ended while the stream was down ends on the page too", async ({ page }) => {
   const line = await streamLine(page);
   const sessionId = await openWorkspace(page);
@@ -189,6 +218,39 @@ test("approving over edits the card warned about replaces them", async ({ page }
   await openFile(page, EDIT_PATH);
   await expect(editorLine(page, EDIT_MARKER)).toBeVisible();
   await expect(editorLine(page, "# from the chat")).toHaveCount(0);
+});
+
+test("Submit waits for the problem and session after a refresh, keeping local edits on retry", async ({ page }) => {
+  const sessionId = await openWorkspace(page);
+  await typeInEditedFile(page);
+  const submit = button(page, "Submit");
+  const retry = button(page, "Try again");
+  const warning = page.getByRole("alert").filter({ hasText: /submit/i });
+
+  // The problem has become restricted since the editor was opened.
+  await page.route("**/api/problems/*", (route) =>
+    route.fulfill({ status: 403, json: { error: "pro_required" } }), { times: 1 });
+  await page.reload();
+  await expect(warning).toContainText("access to this problem");
+  await expect(submit).toBeDisabled();
+
+  // The problem loads now, but the session still cannot be opened.
+  await page.route("**/api/sessions", (route) =>
+    route.fulfill({ status: 503, json: { error: "unavailable" } }), { times: 1 });
+  await retry.click();
+  await expect(warning).toContainText("load the workspace");
+  await expect(submit).toBeDisabled();
+
+  await retry.click();
+  await expect(submit).toBeEnabled();
+  await expect(warning).toHaveCount(0);
+  await page.route("**/api/submissions", (route) =>
+    route.fulfill({ status: 202, json: { id: "00000000-0000-4000-8000-000000000119" } }));
+  const request = page.waitForRequest((r) => r.url().endsWith("/api/submissions") && r.method() === "POST");
+  await submit.click();
+  const body = (await request).postDataJSON();
+  expect(body.session_id).toBe(sessionId);
+  expect(body.code_files[EDIT_PATH]).toContain("# mine");
 });
 
 test("a page that comes back goes on where it left", async ({ page }) => {

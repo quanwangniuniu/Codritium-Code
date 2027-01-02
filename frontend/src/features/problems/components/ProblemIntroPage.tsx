@@ -47,7 +47,7 @@ export async function ProblemIntroPage({ params }: ProblemIntroProps) {
 
   const [problem, submissions, attempted] = await Promise.all([
     getProblem(id),
-    listUserProblemSubmissions(user.id, id),
+    listUserProblemSubmissions(id),
     listMyAttemptedProblems(),
   ]);
   if (!problem) notFound();

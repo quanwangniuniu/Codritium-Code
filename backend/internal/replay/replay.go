@@ -1,5 +1,5 @@
-// Package replay serves step-through replays: the official solution and
-// the caller's own session.
+// Package replay serves step-through replays: the official solution
+// (this file) and one of the caller's own sessions (session.go).
 package replay
 
 import (
@@ -7,33 +7,35 @@ import (
 	"errors"
 	"net/http"
 	"strings"
-	"time"
 
 	"codritium/backend/internal/platform/httpx"
 
 	"codritium/backend/internal/community/comments"
+	"codritium/backend/internal/events"
+	"codritium/backend/internal/problems"
+	"codritium/backend/internal/sessions"
 	"codritium/backend/internal/submissions"
 
-	"codritium/backend/internal/sessions"
-
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgxpool"
 
 	"codritium/backend/internal/auth"
 )
 
-// ReplyDeps wires the reply endpoints. They read solutions_replies for the
+// Handler wires the reply endpoints. They read solutions_replies for the
 // official walkthroughs and session_events for the candidate's own run;
 // there is no write path here — generators go through scripts, not HTTP.
+type Handler struct {
+	Pool     *pgxpool.Pool
+	Events   *events.Store
+	Problems problems.Store
+	Sessions sessions.Store
+}
+
 // Routes registers the replay API.
 func (h Handler) Routes(rt *httpx.Router) {
 	rt.Handle("GET /api/challenges/{slug}/official-reply", h.getOfficialReply)
-	rt.Handle("GET /api/me/replays/{slug}", h.getMyReplay)
-}
-
-type Handler struct {
-	Pool *pgxpool.Pool
+	rt.Handle("GET /api/sessions/{id}/reply", h.getSessionReply)
 }
 
 type replyResponse struct {
@@ -42,20 +44,10 @@ type replyResponse struct {
 	Generator     string            `json:"generator_model,omitempty"`
 	Candidate     *int              `json:"candidate_index,omitempty"`
 	CreatedAt     string            `json:"created_at,omitempty"`
-	SessionID     string            `json:"session_id,omitempty"`
-	StartedAt     string            `json:"started_at,omitempty"`
 	Envelopes     []json.RawMessage `json:"envelopes"`
 	Files         json.RawMessage   `json:"files,omitempty"`
 	ExplanationMD string            `json:"explanation_md,omitempty"`
 	StarterFiles  json.RawMessage   `json:"starter_files,omitempty"`
-}
-
-type userEnvelope struct {
-	SessionID string          `json:"session_id"`
-	Seq       int64           `json:"seq"`
-	Kind      string          `json:"kind"`
-	EmittedAt string          `json:"emitted_at"`
-	Payload   json.RawMessage `json:"payload"`
 }
 
 // GetOfficialReply returns the most recently created official walkthrough
@@ -133,90 +125,3 @@ func (h Handler) getOfficialReply(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, resp)
 }
-
-// GetMyReplay reuses the same envelope shape to play back the candidate's
-// own most recent run on a challenge. Source is session_events; the row
-// for solutions_replies is never consulted here, keeping the two surfaces
-// independent as the 2026-05-20 product decision required.
-func (h Handler) getMyReplay(w http.ResponseWriter, r *http.Request) {
-	u := auth.FromContext(r.Context())
-	if u == nil {
-		httpx.Unauthorized(w)
-		return
-	}
-	slug := strings.TrimSpace(r.PathValue("slug"))
-	if slug == "" {
-		httpx.Error(w, http.StatusBadRequest, "bad_request", "Slug required.")
-		return
-	}
-
-	var (
-		sessionID uuid.UUID
-		startedAt time.Time
-	)
-	sessionID, startedAt, err := sessions.Store{Pool: h.Pool}.Latest(r.Context(), u.ID, slug)
-	if errors.Is(err, sessions.ErrNotFound) {
-		httpx.Error(w, http.StatusNotFound, "not_found", "No session for this challenge yet.")
-		return
-	}
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-
-	rows, err := h.Pool.Query(r.Context(), `
-		SELECT seq, kind, emitted_at, payload::text
-		FROM session_events
-		WHERE session_id = $1
-		ORDER BY seq ASC`,
-		sessionID,
-	)
-	if err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-	defer rows.Close()
-
-	envelopes := make([]json.RawMessage, 0)
-	for rows.Next() {
-		var (
-			seq       int64
-			kind      string
-			emittedAt time.Time
-			payload   []byte
-		)
-		if err := rows.Scan(&seq, &kind, &emittedAt, &payload); err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		env := userEnvelope{
-			SessionID: sessionID.String(),
-			Seq:       seq,
-			Kind:      kind,
-			EmittedAt: emittedAt.Format(time.RFC3339Nano),
-			Payload:   json.RawMessage(payload),
-		}
-		raw, err := json.Marshal(env)
-		if err != nil {
-			httpx.Internal(w, r, err)
-			return
-		}
-		envelopes = append(envelopes, raw)
-	}
-	if err := rows.Err(); err != nil {
-		httpx.Internal(w, r, err)
-		return
-	}
-
-	httpx.JSON(w, http.StatusOK, replyResponse{
-		Source:    "user_session",
-		Challenge: slug,
-		SessionID: sessionID.String(),
-		StartedAt: startedAt.Format(time.RFC3339Nano),
-		Envelopes: envelopes,
-	})
-}
-
-// Compile-time guard that fmt stays referenced even if all error paths
-// switch to errors.New. The import is kept because future payload
-// validators (e.g. kind enum check) will use it.

@@ -3,6 +3,7 @@
 // message:
 //   - a user message containing E2E_EDIT: two FileEdit calls, one changing
 //     excel_serial.py and one creating test_ai.py;
+//     E2E_EDIT_BOTH changes excel_calendar.py as the second edit;
 //   - a user message containing E2E_CODE: a code block, which the chat can
 //     put into the open file;
 //   - a user message containing E2E_READ: a FileRead of excel_serial.py;
@@ -48,7 +49,13 @@ function reply(messages) {
         {
           function: {
             name: "FileEdit",
-            arguments: { path: NEW_PATH, new_text: NEW_CONTENT },
+            arguments: text.includes("E2E_EDIT_BOTH")
+              ? {
+                  path: "excel_calendar.py",
+                  old_text: "from __future__ import annotations\n",
+                  new_text: "from __future__ import annotations  # e2e: calendar\n",
+                }
+              : { path: NEW_PATH, new_text: NEW_CONTENT },
           },
         },
       ],

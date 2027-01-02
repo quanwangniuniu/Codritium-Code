@@ -91,7 +91,7 @@ describe("listUserProblemSubmissions", () => {
       { id: "a", problem_slug: "p1", status: "graded", final_score: 80, submitted_at: "", graded_at: null },
       { id: "b", problem_slug: "p2", status: "grading", final_score: null, submitted_at: "", graded_at: null },
     ]);
-    const out = await listUserProblemSubmissions("", "p1");
+    const out = await listUserProblemSubmissions("p1");
     expect(out.map((s) => s.id)).toEqual(["a"]);
     expect(out[0].status).toBe("completed");
     expect(out[0].score?.total).toBe(80);

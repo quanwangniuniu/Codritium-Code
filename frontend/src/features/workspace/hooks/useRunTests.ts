@@ -3,8 +3,13 @@ import { workspaceApi } from "../api";
 import { readRun } from "../lib/test-results";
 import type { StreamEnvelope } from "../types";
 import { t } from "@/shared/i18n";
+import type { FlushReverts } from "./useRevertEvents";
 
-export function useRunTests(sessionId: string | null, files: Record<string, string>) {
+export function useRunTests(
+  sessionId: string | null,
+  files: Record<string, string>,
+  flushReverts: FlushReverts,
+) {
   const [latest, setLatest] = useState<ReturnType<typeof readRun>>(null);
   const [running, setRunning] = useState(false);
   const [error, setError] = useState("");
@@ -36,6 +41,8 @@ export function useRunTests(sessionId: string | null, files: Record<string, stri
     setRunning(true);
     setError("");
     try {
+      await flushReverts();
+      if (controller.signal.aborted) return;
       const env = await workspaceApi.runTests(sessionId, files, controller.signal);
       if (!controller.signal.aborted && !receive(env)) setError(t("tests_unavailable"));
     } catch (err) {

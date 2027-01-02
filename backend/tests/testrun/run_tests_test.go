@@ -14,6 +14,7 @@ import (
 	"codritium/backend/internal/platform/httpx"
 	"codritium/backend/internal/platform/testutil"
 	"codritium/backend/internal/problems"
+	"codritium/backend/internal/sessions"
 	"codritium/backend/internal/testrun"
 )
 
@@ -50,7 +51,7 @@ func TestSharedTestRuns(t *testing.T) {
 		t.Fatalf("%d %s", rr.Code, rr.Body)
 	}
 	response := testutil.Decode[events.Envelope](t, rr)
-	factory := agent.NewFactory(problems.Store{Pool: pool}, nil, store, nil, nil, svc, nil, agent.Limits{})
+	factory := agent.NewFactory(problems.Store{Pool: pool}, sessions.Store{Pool: pool}, nil, store, nil, nil, svc, nil, agent.Limits{})
 	assistant, err := factory(t.Context(), id, slug)
 	if err != nil {
 		t.Fatal(err)

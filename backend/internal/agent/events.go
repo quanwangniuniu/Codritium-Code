@@ -88,6 +88,11 @@ func (h Handler) postEvent(w http.ResponseWriter, r *http.Request) {
 			httpx.BadRequest(w, "invalid_payload", "Payload does not match the event kind.")
 			return
 		}
+		if p.RestoredContent != nil && (p.RevertMethod != "manual_undo" ||
+			p.OriginalToolUseID == "" || len(p.FilesAffected) != 1 || p.FilesAffected[0] == "") {
+			httpx.BadRequest(w, "invalid_payload", "Restored content requires a single-file manual undo.")
+			return
+		}
 		ev = p
 	}
 	if _, err := h.Events.Append(r.Context(), sessionID, ev); err != nil {

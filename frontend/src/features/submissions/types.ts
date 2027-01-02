@@ -42,7 +42,7 @@ export interface Submission {
   time_spent_seconds: number;
   submitted_at: string;
   graded_at: string | null;
-  session_id?: string;
+  session_id?: string; // the session it was submitted from, when linked
   score: ScoreBreakdown | null;
   anti_patterns: AntiPatternBundle | null;
   test_pass_rate: number;

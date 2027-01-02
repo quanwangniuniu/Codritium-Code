@@ -2,7 +2,7 @@
 
 import { useCallback, useMemo } from "react";
 import type { ProblemSession } from "@/features/workspace/lib/session-store";
-import { applyFileChange, legacyToPanes } from "@/features/workspace/lib/workspace-state";
+import { applyManualChange, legacyToPanes } from "@/features/workspace/lib/workspace-state";
 import type { EditorPaneState } from "@/features/workspace/types";
 import { t } from "@/shared/i18n";
 import { toast } from "@/shared/lib/toast";
@@ -83,7 +83,7 @@ export function useEditorPanes(session: ProblemSession | null, setSession: SetSe
   };
 
   const changeContent = (_paneId: string, name: string, value: string) => {
-    setSession((prev) => applyFileChange(prev, name, value));
+    setSession((prev) => applyManualChange(prev, name, value));
   };
 
   const splitFrom = (fromPaneId: string) => {
@@ -114,7 +114,7 @@ export function useEditorPanes(session: ProblemSession | null, setSession: SetSe
       toast.warn(t("open_a_file_first"));
       return;
     }
-    setSession((prev) => applyFileChange(prev, target, codeBlock, true));
+    setSession((prev) => applyManualChange(prev, target, codeBlock, true));
   };
 
   const focusedActiveFile =

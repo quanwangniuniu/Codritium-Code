@@ -10,8 +10,8 @@ import {
   ChevronRight,
   BookOpen,
   ArrowUpRight,
+  TriangleAlert,
 } from "lucide-react";
-import { transformForReplay, type ReplyEnvelope } from "@/features/reply/types";
 import { StepController } from "./StepController";
 import { FileTree } from "./FileTree";
 import { DiffViewer } from "./DiffViewer";
@@ -20,10 +20,10 @@ import { AnswerModeView } from "./AnswerModeView";
 import { t } from "@/shared/i18n";
 import { useLocale } from "@/shared/i18n/client";
 import {
-  extractPatches,
   applyPatches,
   patchCursorFromEnvelopeSeq,
 } from "@/features/reply/lib/diff-engine";
+import { buildTrack, type ReplySource } from "./replay-track";
 
 // ReplyClient renders ONE walkthrough track (either the official solution or
 // the candidate's own run) as a two-column replay plus an optional answer
@@ -31,43 +31,39 @@ import {
 // component never mixes them. Both the left diff and the right envelope
 // playback derive from the same `data`, so the columns stay consistent.
 
-export interface ReplyTrackData {
-  envelopes: ReplyEnvelope[];
-  starterFiles: Record<string, string>;
-  // final files + prose: meaningful for the official track (answer mode);
-  // left empty for a candidate run.
-  files: Record<string, string>;
-  explanationMd: string;
-}
-
-export interface ReplyClientProps {
-  variant: "official" | "mine";
+export type ReplyClientProps = ReplySource & {
   title: string;
   subtitle: string;
   backHref: string;
   backLabel: string;
-  data: ReplyTrackData | null;
+  // Shown above the replay: that its code is not the original, and smaller
+  // gaps, e.g. that part of the recording is missing.
+  warning?: { title: string; body: string };
+  notice?: string;
   emptyReplay: string;
   emptyAnswer: string;
   // mine variant: a link out to the official solution page.
   secondaryHref?: string;
   secondaryLabel?: string;
-}
+};
 
 type Mode = "replay" | "answer";
 
-export function ReplyClient({
-  variant,
-  title,
-  subtitle,
-  backHref,
-  backLabel,
-  data,
-  emptyReplay,
-  emptyAnswer,
-  secondaryHref,
-  secondaryLabel,
-}: ReplyClientProps) {
+export function ReplyClient(props: ReplyClientProps) {
+  const {
+    variant,
+    title,
+    subtitle,
+    backHref,
+    backLabel,
+    warning,
+    notice,
+    data,
+    emptyReplay,
+    emptyAnswer,
+    secondaryHref,
+    secondaryLabel,
+  } = props;
   useLocale();
   const [mode, setMode] = useState<Mode>("replay");
   const [cursorIdx, setCursorIdx] = useState(0);
@@ -81,18 +77,13 @@ export function ReplyClient({
     (Object.keys(data.files).length > 0 || data.explanationMd.trim().length > 0);
   const hasExplanation = variant === "official" && !!data?.explanationMd.trim();
 
-  const activeEnvelopes = useMemo(
-    () => transformForReplay(data?.envelopes ?? []),
-    [data],
+  const { steps, patches } = useMemo(
+    () => buildTrack({ variant, data } as ReplySource),
+    [variant, data],
   );
-
-  const patches = useMemo(() => extractPatches(data?.envelopes ?? []), [data]);
-
-  const cursorSeq = useMemo(() => {
-    if (activeEnvelopes.length === 0) return 0;
-    const clamped = Math.min(cursorIdx, activeEnvelopes.length - 1);
-    return activeEnvelopes[clamped]?.seq ?? 0;
-  }, [activeEnvelopes, cursorIdx]);
+  const currentIdx = Math.min(cursorIdx, Math.max(0, steps.length - 1));
+  const currentStep = steps[currentIdx];
+  const cursorSeq = currentStep?.seq ?? 0;
 
   const patchCursor = useMemo(
     () => patchCursorFromEnvelopeSeq(patches, cursorSeq),
@@ -101,7 +92,7 @@ export function ReplyClient({
 
   const cumulative = useMemo(() => {
     if (!data) {
-      return { files: {}, lastTouchedFile: null as string | null, failedSeqs: [] };
+      return { files: {}, lastTouchedFile: null as string | null, failedSeqs: [] as number[] };
     }
     return applyPatches(data.starterFiles, patches, patchCursor);
   }, [data, patches, patchCursor]);
@@ -123,7 +114,11 @@ export function ReplyClient({
     return new Set(Object.keys(f).filter((name) => f[name] !== (s[name] ?? "")));
   }, [cumulative, data]);
 
-  const replayActiveFile = cumulative.lastTouchedFile;
+  // The file the current step is about, or else the last one changed.
+  const replayActiveFile =
+    currentStep?.path !== undefined && fileList.includes(currentStep.path)
+      ? currentStep.path
+      : cumulative.lastTouchedFile;
   const [manualActive, setManualActive] = useState<string | null>(null);
   const activeFile =
     manualActive ??
@@ -205,6 +200,12 @@ export function ReplyClient({
           </Link>
         </div>
       </header>
+
+      {warning && <Warning {...warning} />}
+      {notice && <Notice>{notice}</Notice>}
+      {variant === "mine" && cumulative.failedSeqs.length > 0 && (
+        <Notice>{t("reply_files_incomplete")}</Notice>
+      )}
 
       {hasAnswer && (
         <div role="tablist" className="mb-[18px] flex gap-1">
@@ -356,8 +357,8 @@ export function ReplyClient({
                 }}
               >
                 <StepController
-                  envelopes={activeEnvelopes}
-                  idx={Math.min(cursorIdx, Math.max(0, activeEnvelopes.length - 1))}
+                  steps={steps}
+                  idx={currentIdx}
                   onIdxChange={handleStepChange}
                   emptyHint={emptyReplay}
                 />
@@ -497,6 +498,32 @@ function SolutionAccordion({
         </>
       )}
     </div>
+  );
+}
+
+function Warning({ title, body }: { title: string; body: string }) {
+  return (
+    <div
+      role="note"
+      className="mb-4 flex gap-2.5 rounded-md border border-warning/40 bg-warning-soft px-3.5 py-3 text-[13px] text-ink"
+    >
+      <TriangleAlert size={17} strokeWidth={2} className="mt-px shrink-0 text-warning" />
+      <div>
+        <p className="m-0 font-semibold">{title}</p>
+        <p className="m-0 mt-0.5">{body}</p>
+      </div>
+    </div>
+  );
+}
+
+function Notice({ children }: { children: React.ReactNode }) {
+  return (
+    <p
+      role="note"
+      className="mb-4 rounded-md border border-divider px-3 py-2 text-[12.5px] text-muted"
+    >
+      {children}
+    </p>
   );
 }
 

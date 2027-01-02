@@ -70,6 +70,8 @@ type submitRequest struct {
 	// chat): the submit fails with 409 rather than drop a backend change
 	// the editor has not seen.
 	BaseHashes map[string]string `json:"base_hashes,omitempty"`
+	// Reported by the editor for replay only. This does not affect grading.
+	UndoHistoryIncomplete bool `json:"undo_history_incomplete,omitempty"`
 }
 
 // submit validates, runs the problem's sample test (if any) so a broken
@@ -83,9 +85,6 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 	var req submitRequest
 	if !httpx.Decode(w, r, &req) {
 		return
-	}
-	if req.Variant == "" {
-		req.Variant = problems.VariantAsIs
 	}
 	ctx := r.Context()
 
@@ -127,7 +126,14 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 			httpx.Error(w, http.StatusConflict, "session_already_submitted", "This session has already been submitted.")
 			return
 		}
+		if req.Variant != "" && req.Variant != session.Variant {
+			httpx.BadRequest(w, "variant_mismatch", "The submitted variant must match the session.")
+			return
+		}
+		req.Variant = session.Variant
 		sessionID = &id
+	} else if req.Variant == "" {
+		req.Variant = problems.VariantAsIs
 	}
 
 	prob, err := h.Problems.Get(ctx, req.ProblemSlug)
@@ -139,14 +145,32 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	// Starting a session already checked access. Closing the problem since then
+	// must not cost the candidate the work done in it.
+	if sessionID == nil && !problems.RequireOpen(w, u, prob, req.Variant) {
+		return
+	}
 	problemID, err := uuid.Parse(prob.ID)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
+	// Grade against the code the session began with: what the catalog changed
+	// since is not the candidate's work. The README and the tests are the
+	// current ones on purpose, so a corrected test also reaches open sessions.
 	starter := prob.Starter.Variant(req.Variant)
+	if sessionID != nil {
+		starter, err = h.Sessions.StartingCode(ctx, *sessionID, prob)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+	}
 
-	draft := Draft{UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID}
+	draft := Draft{
+		UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID,
+		UndoHistoryIncomplete: req.UndoHistoryIncomplete,
+	}
 	if !h.passesSampleTest(w, r, prob, &draft) {
 		return
 	}
@@ -240,7 +264,7 @@ func (h Handler) passesSampleTest(w http.ResponseWriter, r *http.Request, prob *
 	defer cancel()
 	// Standalone submissions need an event stream for their visible check.
 	if draft.SessionID == nil {
-		id, _, err := h.Sessions.Create(ctx, draft.UserID, prob.Slug, prob.Difficulty)
+		id, _, err := h.Sessions.Create(ctx, draft.UserID, prob, draft.Variant)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return false

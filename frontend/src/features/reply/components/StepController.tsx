@@ -1,13 +1,16 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
-import type { ReplyEnvelope } from "@/features/reply/types";
-import { EnvelopeCard } from "./EnvelopeCard";
 import { t } from "@/shared/i18n";
 import { useLocale } from "@/shared/i18n/client";
 
-// StepController paces the replay one envelope at a time. The candidate
+export interface Step {
+  key: string;
+  card: ReactNode;
+}
+
+// StepController paces the replay one step at a time. The candidate
 // drives progression with Next / Prev so the official walkthrough reads
 // like an interactive conversation rather than a wall of text. Source-
 // agnostic: official and user replays share the same component.
@@ -16,12 +19,12 @@ import { useLocale } from "@/shared/i18n/client";
 // left-side file/diff state); otherwise it manages its own cursor.
 
 export function StepController({
-  envelopes,
+  steps,
   emptyHint,
   idx: controlledIdx,
   onIdxChange,
 }: {
-  envelopes: ReplyEnvelope[];
+  steps: Step[];
   emptyHint?: string;
   idx?: number;
   onIdxChange?: (next: number) => void;
@@ -37,8 +40,8 @@ export function StepController({
     [onIdxChange],
   );
 
-  const total = envelopes.length;
-  const visible = envelopes.slice(0, idx + 1);
+  const total = steps.length;
+  const visible = steps.slice(0, idx + 1);
   const atEnd = idx >= total - 1;
   const atStart = idx === 0;
 
@@ -90,16 +93,16 @@ export function StepController({
           padding: "4px 2px 12px",
         }}
       >
-        {visible.map((env, i) => (
+        {visible.map((step, i) => (
           <div
-            key={`${env.session_id}-${env.seq}`}
+            key={step.key}
             style={{
               opacity: 0,
               animation: "reply-fade-in 0.35s ease-out forwards",
               animationDelay: i === visible.length - 1 ? "0s" : "0s",
             }}
           >
-            <EnvelopeCard env={env} />
+            {step.card}
           </div>
         ))}
         <div ref={bottomRef} />

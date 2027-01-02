@@ -29,6 +29,7 @@ type startRequest struct {
 	ChallengeSlug string `json:"challenge_slug"`
 	Difficulty    string `json:"difficulty,omitempty"` // ignored; the problem decides
 	ForceNew      bool   `json:"force_new"`
+	Variant       string `json:"variant,omitempty"` // as-is (default) | stripped
 }
 
 type startResponse struct {
@@ -44,6 +45,9 @@ type startResponse struct {
 	// for what comes after it, so it misses nothing that happens before the
 	// stream is connected.
 	LastSeq int64 `json:"last_seq"`
+	// StarterFiles is the code the session began with. In a resumed session it
+	// can differ from the problem's current code.
+	StarterFiles map[string]string `json:"starter_files"`
 }
 
 // start resumes the caller's unsubmitted session for the problem from the
@@ -72,8 +76,15 @@ func (h Handler) start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.Variant == "" {
+		req.Variant = problems.VariantAsIs
+	}
+	if !problems.RequireOpen(w, u, p, req.Variant) {
+		return
+	}
+
 	if !req.ForceNew {
-		id, startedAt, found, err := h.Store.FindReusable(r.Context(), u.ID, p.Slug)
+		id, startedAt, found, err := h.Store.FindReusable(r.Context(), u.ID, p.Slug, req.Variant)
 		if err != nil {
 			httpx.Internal(w, r, err)
 			return
@@ -84,20 +95,26 @@ func (h Handler) start(w http.ResponseWriter, r *http.Request) {
 				httpx.Internal(w, r, err)
 				return
 			}
+			starter, err := h.Store.StartingCode(r.Context(), id, p)
+			if err != nil {
+				httpx.Internal(w, r, err)
+				return
+			}
 			httpx.JSON(w, http.StatusOK, startResponse{
 				SessionID: id.String(), StartedAt: startedAt, ChallengeID: p.Slug, MaxQueuedTurns: h.MaxQueuedTurns,
-				LastSeq: lastSeq,
+				LastSeq: lastSeq, StarterFiles: starter,
 			})
 			return
 		}
 	}
-	id, startedAt, err := h.Store.Create(r.Context(), u.ID, p.Slug, p.Difficulty)
+	id, startedAt, err := h.Store.Create(r.Context(), u.ID, p, req.Variant)
 	if err != nil {
 		httpx.Internal(w, r, err)
 		return
 	}
 	httpx.JSON(w, http.StatusOK, startResponse{
 		SessionID: id.String(), Created: true, StartedAt: startedAt, ChallengeID: p.Slug, MaxQueuedTurns: h.MaxQueuedTurns,
+		StarterFiles: p.Starter.Variant(req.Variant),
 	})
 }
 

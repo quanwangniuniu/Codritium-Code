@@ -425,3 +425,27 @@ func TestSessionStream_ReadyNamesTheTurnsStillOpen(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 }
+
+// A quiet stream still says that it is there, and goes on with its events.
+func TestStream_PingsWhileNothingHappens(t *testing.T) {
+	f := newStreamFixture(t)
+	f.handler.Heartbeat = 20 * time.Millisecond
+	c := f.connect("?after=0")
+	c.wantReady(0)
+	for range 2 {
+		if m := c.next(); m.event != "ping" {
+			t.Fatalf("got %s %+v, want a ping", m.event, m.data)
+		}
+	}
+	seq := f.append(events.TurnCompleted{TurnIndex: 1, Reason: "normal"})
+	for {
+		m := c.next()
+		if m.event == "ping" {
+			continue
+		}
+		if m.event != "agent_event" || m.data.Seq != seq {
+			t.Fatalf("got %s %+v, want event %d", m.event, m.data, seq)
+		}
+		return
+	}
+}

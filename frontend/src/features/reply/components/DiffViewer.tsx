@@ -25,13 +25,13 @@ export interface DiffViewerProps {
   emptyHint?: string;
 }
 
-interface DiffRow {
+export interface DiffRow {
   kind: "add" | "del" | "ctx";
   newLine: number | null;   // line number to display in gutter
   text: string;
 }
 
-function buildRows(starter: string, current: string): DiffRow[] {
+export function buildRows(starter: string, current: string): DiffRow[] {
   // diffLines splits on newlines and tags each block as added/removed/
   // unchanged. We walk it once, expand each block back into rows, and
   // assign line numbers in the NEW file (deleted lines borrow the line
@@ -60,7 +60,7 @@ function buildRows(starter: string, current: string): DiffRow[] {
   return rows;
 }
 
-const KIND_STYLE: Record<DiffRow["kind"], { bg: string; marker: string; markerColor: string }> = {
+export const KIND_STYLE: Record<DiffRow["kind"], { bg: string; marker: string; markerColor: string }> = {
   add: {
     bg: "rgba(34, 197, 94, 0.14)",
     marker: "+",

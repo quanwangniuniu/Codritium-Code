@@ -1,6 +1,7 @@
 // Browser-side endpoints. Transport (credentials, JSON, ApiError) lives in
 // shared/api/client.ts.
 import type { StreamEnvelope } from "./types";
+import type { CandidateRevertedEdit } from "@/shared/events/types.gen";
 import { API_BASE, apiFetch, apiRequest } from "@/shared/api/client";
 import type { SyncFile } from "./lib/workspace-sync";
 
@@ -13,6 +14,9 @@ export type SessionResp = {
   max_queued_turns?: number;
   // Seq of the session's newest event when it was opened.
   last_seq: number;
+  // The code the session began with. In a resumed session it can differ from
+  // the problem's current code.
+  starter_files: Record<string, string>;
 };
 
 export type DecisionKind = "approve" | "reject" | "modify";
@@ -39,6 +43,13 @@ export type TipsStreamCallbacks = {
 };
 
 export const workspaceApi = {
+  recordRevert: (sessionId: string, payload: CandidateRevertedEdit) =>
+    apiRequest<void>("/api/events", {
+      method: "POST",
+      json: { session_id: sessionId, kind: "candidate_reverted_edit", payload },
+      // Chat and submit wait for this.
+      signal: AbortSignal.timeout(5_000),
+    }),
   runTests: (id: string, files: Record<string, string>, signal: AbortSignal) =>
     apiRequest<StreamEnvelope>(`/api/sessions/${encodeURIComponent(id)}/tests/run`, {
       method: "POST",
@@ -48,15 +59,17 @@ export const workspaceApi = {
   createSession: (
     challengeSlug: string,
     forceNew = false,
+    variant = "as-is",
   ): Promise<SessionResp> =>
     apiRequest<SessionResp>("/api/sessions", {
       method: "POST",
-      json: { challenge_slug: challengeSlug, force_new: forceNew },
+      json: { challenge_slug: challengeSlug, force_new: forceNew, variant },
     }),
   createSubmission: (input: {
     problemSlug: string;
     variant: string;
     codeFiles: Record<string, string>;
+    undoHistoryIncomplete: boolean;
     sessionId: string | null;
     baseHashes?: Record<string, string>;
   }): Promise<{ id: string }> =>
@@ -66,6 +79,7 @@ export const workspaceApi = {
         problem_slug: input.problemSlug,
         variant: input.variant,
         code_files: input.codeFiles,
+        undo_history_incomplete: input.undoHistoryIncomplete || undefined,
         session_id: input.sessionId,
         base_hashes: input.baseHashes,
       },
