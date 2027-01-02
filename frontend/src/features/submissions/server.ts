@@ -188,16 +188,13 @@ function adaptListItem(s: BackendSubmissionListItem): Submission {
   };
 }
 
-export async function listUserSubmissions(_userId: string): Promise<Submission[]> {
+export async function listUserSubmissions(): Promise<Submission[]> {
   const out = (await apiJSON<BackendSubmissionListItem[]>("/api/me/submissions")) ?? [];
   return out.map(adaptListItem);
 }
 
-export async function listUserProblemSubmissions(
-  _userId: string,
-  problemId: string,
-): Promise<Submission[]> {
+export async function listUserProblemSubmissions(problemId: string): Promise<Submission[]> {
   // Backend has no per-problem filter; client-side filter on the full list.
-  const all = await listUserSubmissions("");
+  const all = await listUserSubmissions();
   return all.filter((s) => s.problem_id === problemId);
 }

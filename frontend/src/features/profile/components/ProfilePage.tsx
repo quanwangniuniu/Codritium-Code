@@ -28,7 +28,7 @@ export async function ProfilePage({ searchParams }: ProfilePageProps) {
 
   // The full, deletable submission history is only needed on its own tab.
   const [allSubmissions, problems] =
-    tab === "all" ? await Promise.all([listUserSubmissions(user.id), listProblems()]) : [undefined, []];
+    tab === "all" ? await Promise.all([listUserSubmissions(), listProblems()]) : [undefined, []];
   const problemMap = Object.fromEntries(problems.map((p) => [p.id, p]));
   const savedPosts = tab === "saved" ? await getForumBookmarks() : undefined;
   const myComments = tab === "comments" ? await getMyForumComments() : undefined;
