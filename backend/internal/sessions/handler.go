@@ -45,6 +45,9 @@ type startResponse struct {
 	// for what comes after it, so it misses nothing that happens before the
 	// stream is connected.
 	LastSeq int64 `json:"last_seq"`
+	// StarterFiles is the code the session began with. In a resumed session it
+	// can differ from the problem's current code.
+	StarterFiles map[string]string `json:"starter_files"`
 }
 
 // start resumes the caller's unsubmitted session for the problem from the
@@ -92,9 +95,14 @@ func (h Handler) start(w http.ResponseWriter, r *http.Request) {
 				httpx.Internal(w, r, err)
 				return
 			}
+			starter, err := h.Store.StartingCode(r.Context(), id, p)
+			if err != nil {
+				httpx.Internal(w, r, err)
+				return
+			}
 			httpx.JSON(w, http.StatusOK, startResponse{
 				SessionID: id.String(), StartedAt: startedAt, ChallengeID: p.Slug, MaxQueuedTurns: h.MaxQueuedTurns,
-				LastSeq: lastSeq,
+				LastSeq: lastSeq, StarterFiles: starter,
 			})
 			return
 		}
@@ -106,6 +114,7 @@ func (h Handler) start(w http.ResponseWriter, r *http.Request) {
 	}
 	httpx.JSON(w, http.StatusOK, startResponse{
 		SessionID: id.String(), Created: true, StartedAt: startedAt, ChallengeID: p.Slug, MaxQueuedTurns: h.MaxQueuedTurns,
+		StarterFiles: p.Starter.Variant(req.Variant),
 	})
 }
 

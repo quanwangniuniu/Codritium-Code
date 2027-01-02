@@ -98,7 +98,7 @@ function storageKey(handle: string, slug: string): string {
 }
 
 // Did this restored session have any actual user work (vs. just seeded starter)?
-function hasRealWork(s: ProblemSession): boolean {
+export function hasRealWork(s: ProblemSession): boolean {
   if (s.messages.length > 0) return true;
   for (const [name, content] of Object.entries(s.fileContents)) {
     if (content !== s.originalContents[name]) return true;

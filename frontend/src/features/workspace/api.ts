@@ -14,6 +14,9 @@ export type SessionResp = {
   max_queued_turns?: number;
   // Seq of the session's newest event when it was opened.
   last_seq: number;
+  // The code the session began with. In a resumed session it can differ from
+  // the problem's current code.
+  starter_files: Record<string, string>;
 };
 
 export type DecisionKind = "approve" | "reject" | "modify";

@@ -133,6 +133,16 @@ func (s Store) StarterFiles(ctx context.Context, id uuid.UUID) (files map[string
 	return files, variant, nil
 }
 
+// StartingCode is the code session id on problem p began with. A session
+// without a snapshot falls back to what p starts with now.
+func (s Store) StartingCode(ctx context.Context, id uuid.UUID, p *problems.Problem) (map[string]string, error) {
+	files, variant, err := s.StarterFiles(ctx, id)
+	if err != nil || files != nil {
+		return files, err
+	}
+	return p.Starter.Variant(variant), nil
+}
+
 // Attempted lists distinct problems the user opened, most recent first.
 func (s Store) Attempted(ctx context.Context, userID uuid.UUID) ([]Attempted, error) {
 	rows, err := s.Pool.Query(ctx, `

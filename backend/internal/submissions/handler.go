@@ -155,7 +155,17 @@ func (h Handler) submit(w http.ResponseWriter, r *http.Request) {
 		httpx.Internal(w, r, err)
 		return
 	}
+	// Grade against the code the session began with: what the catalog changed
+	// since is not the candidate's work. The README and the tests are the
+	// current ones on purpose, so a corrected test also reaches open sessions.
 	starter := prob.Starter.Variant(req.Variant)
+	if sessionID != nil {
+		starter, err = h.Sessions.StartingCode(ctx, *sessionID, prob)
+		if err != nil {
+			httpx.Internal(w, r, err)
+			return
+		}
+	}
 
 	draft := Draft{
 		UserID: u.ID, ProblemID: problemID, Variant: req.Variant, Code: req.CodeFiles, SessionID: sessionID,

@@ -40,12 +40,9 @@ func NewFactory(problemStore problems.Store, sessionStore sessions.Store, stream
 			return nil, err
 		}
 		readme, hiddenTestFile := prob.ReadmeMD, prob.HiddenTestFile
-		files, variant, err := sessionStore.StarterFiles(ctx, sessionID)
+		files, err := sessionStore.StartingCode(ctx, sessionID, prob)
 		if err != nil {
 			return nil, err
-		}
-		if files == nil {
-			files = prob.Starter.Variant(variant)
 		}
 
 		systemPrompt := buildSystemPrompt(readme, files, hiddenTestFile)

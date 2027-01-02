@@ -176,6 +176,24 @@ func TestStart_KeepsVariantAndStartingCode(t *testing.T) {
 	if _, code := start(t, h, u, `{"challenge_slug":"`+slug+`","variant":"other"}`); code != http.StatusBadRequest {
 		t.Errorf("unknown variant: %d", code)
 	}
+	// The editor gets that code too, also after the problem has changed.
+	current := p.Starter.Variant(problems.VariantAsIs)
+	if !reflect.DeepEqual(asIs.StarterFiles, current) {
+		t.Errorf("new session opened with %v", asIs.StarterFiles)
+	}
+	for snapshot, want := range map[string]map[string]string{
+		`'{"mine.py": "z = 1"}'`: {"mine.py": "z = 1"},
+		`NULL`:                   current, // from before the snapshot was kept
+	} {
+		if _, err := h.Store.Pool.Exec(ctx,
+			`UPDATE candidate_sessions SET starter_files = `+snapshot+` WHERE session_id = $1`, asIs.SessionID); err != nil {
+			t.Fatal(err)
+		}
+		again, _ := start(t, h, u, `{"challenge_slug":"`+slug+`"}`)
+		if again.SessionID != asIs.SessionID || !reflect.DeepEqual(again.StarterFiles, want) {
+			t.Errorf("snapshot %s: resumed %s with %v", snapshot, again.SessionID, again.StarterFiles)
+		}
+	}
 }
 
 func TestOwnershipAndTurns(t *testing.T) {

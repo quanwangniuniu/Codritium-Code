@@ -61,6 +61,73 @@ func TestSubmit_UsesTheSessionsVariant(t *testing.T) {
 	}
 }
 
+// A problem edited while a session is open: the grader compares with the code
+// the session began with, but uses the corrected README and hidden test.
+func TestSubmit_GradesAgainstTheSessionsStartingCode(t *testing.T) {
+	pool := testutil.NewDatabase(t)
+	ctx := t.Context()
+	rec := importer.Record{
+		Slug: "edited", Title: "Edited", Category: "debugging", Difficulty: "easy",
+		ReadmeMD: "# Old", StarterFiles: map[string]map[string]string{"app.py": {problems.VariantAsIs: "old"}},
+		HiddenTestFilename: "test_answer.py", HiddenTestContent: "def test_old(): pass",
+	}
+	catalog := func() {
+		t.Helper()
+		if _, err := importer.Import(ctx, pool, []importer.Record{rec}, importer.Options{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	catalog()
+	grade := &recordingGrader{}
+	h := Handler{
+		Store: Store{Pool: pool}, Problems: problems.Store{Pool: pool},
+		Sessions: sessions.Store{Pool: pool}, Grading: grade,
+	}
+	u := testutil.NewUser(t, pool, "user")
+	p, err := h.Problems.Get(ctx, rec.Slug)
+	if err != nil {
+		t.Fatal(err)
+	}
+	session := func() string {
+		t.Helper()
+		id, _, err := h.Sessions.Create(ctx, u.ID, p, problems.VariantAsIs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return id.String()
+	}
+	recorded, unrecorded := session(), session()
+	// As sessions from before the snapshot was kept.
+	if _, err := pool.Exec(ctx, `UPDATE candidate_sessions SET starter_files = NULL WHERE session_id = $1`, unrecorded); err != nil {
+		t.Fatal(err)
+	}
+	rec.ReadmeMD = "# New"
+	rec.StarterFiles = map[string]map[string]string{"app.py": {problems.VariantAsIs: "new"}}
+	rec.HiddenTestContent = "def test_new(): pass"
+	catalog()
+
+	for _, c := range []struct{ name, session, starter string }{
+		{"recorded session", recorded, "old"},
+		{"session without a snapshot", unrecorded, "new"},
+		{"no session", "", "new"},
+	} {
+		grade.jobs = nil
+		body := `{"problem_slug":"edited","code_files":{"app.py":"mine"},"session_id":"` + c.session + `"}`
+		rr := testutil.Call(t, http.HandlerFunc(h.submit), "POST", "/api/submissions", nil, u, body)
+		testutil.WantStatus(t, rr, http.StatusAccepted)
+		if len(grade.jobs) != 1 {
+			t.Fatalf("%s: %d grading jobs", c.name, len(grade.jobs))
+		}
+		job := grade.jobs[0]
+		if len(job.Starter) != 1 || job.Starter["app.py"] != c.starter {
+			t.Errorf("%s: graded against %v, want %q", c.name, job.Starter, c.starter)
+		}
+		if job.ReadmeMD != rec.ReadmeMD || job.HiddenTestContent != rec.HiddenTestContent {
+			t.Errorf("%s: graded with README %q and test %q, want the current ones", c.name, job.ReadmeMD, job.HiddenTestContent)
+		}
+	}
+}
+
 // Access is checked when a session starts. Closing the problem later does not
 // cost the candidate the work they have done in it.
 func TestSubmit_RunningSessionSurvivesItsProblemClosing(t *testing.T) {

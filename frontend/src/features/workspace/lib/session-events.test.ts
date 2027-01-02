@@ -2,11 +2,13 @@ import { describe, expect, it } from "vitest";
 import type { PatchMessage, StreamEnvelope } from "../types";
 import type { ProblemSession } from "./session-store";
 import {
+  adoptStartingCode,
   applyEnvelope,
   closeLostTurns,
   isApplied,
   lastAppliedSeq,
   openSession,
+  seedFiles,
   turnsWithOpenProposals,
 } from "./session-events";
 import {
@@ -339,5 +341,56 @@ describe("open proposals", () => {
     const next = openSession(s, "s2", 0);
     expect(outcomes(next)).toEqual(["cancelled"]);
     expect(open(openSession(s, SID, 9))).toEqual(["tu-1"]);
+  });
+});
+
+describe("adoptStartingCode", () => {
+  // What the editor got first, and what the session began with.
+  const shown = { "a.py": "a1", "b.py": "b1", "gone.py": "g1" };
+  const starter = { "a.py": "a2", "b.py": "b2", "added.py": "c2" };
+  const seeded = () =>
+    seedFiles(session({ serverHashes: undefined, eventCursor: undefined }), shown);
+
+  it("gives an untouched editor the code the session began with", () => {
+    const next = adoptStartingCode(seeded(), SID, starter);
+    expect(next.fileContents).toEqual(starter);
+    expect(next.originalContents).toEqual(starter);
+  });
+
+  it("keeps what the user changed or added, and only that", () => {
+    const typed = applyManualChange(seeded(), "a.py", "mine");
+    const next = adoptStartingCode(applyManualChange(typed, "new.py", ""), SID, starter);
+    expect(next.fileContents).toEqual({
+      "a.py": "mine", "b.py": "b2", "added.py": "c2", "new.py": "",
+    });
+  });
+
+  it("closes the tabs of files that are gone and marks the changed ones", () => {
+    const tab = (name: string) => ({ name, dirty: false });
+    const tabs = ["README.md", "a.py", "gone.py"].map(tab);
+    const typed = applyManualChange(
+      { ...seeded(), editorPanes: [{ id: "main", tabs, activeTab: "gone.py" }, { id: "two", tabs, activeTab: "a.py" }] },
+      "a.py",
+      "mine",
+    );
+    const next = adoptStartingCode(typed, SID, starter);
+    const left = [tab("README.md"), { name: "a.py", dirty: true }];
+    expect(next.editorPanes).toEqual([
+      { id: "main", tabs: left, activeTab: "README.md" },
+      { id: "two", tabs: left, activeTab: "a.py" },
+    ]);
+    expect([next.openTabs, next.activeTab]).toEqual([left, "README.md"]);
+  });
+
+  it("leaves the files alone when they are right already", () => {
+    const before = applyManualChange(seeded(), "a.py", "mine");
+    expect(adoptStartingCode(before, SID, { ...shown }).fileContents).toBe(before.fileContents);
+  });
+
+  it("never replaces the files of a session the editor already follows", () => {
+    const followed = openSession(seeded(), SID, 3);
+    const next = adoptStartingCode(followed, SID, starter);
+    expect(next.fileContents).toBe(followed.fileContents);
+    expect(next.originalContents).toEqual(starter);
   });
 });
